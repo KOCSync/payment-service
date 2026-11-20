@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="20261120100100-create-table-payment_transactions" author="PhamPhucThien">
+        <preConditions onFail="MARK_RAN">
+            <not><tableExists tableName="payment_transactions"/></not>
+        </preConditions>
+        <comment>Nhật ký giao dịch append-only: tạo link, webhook PayOS (kể cả sai chữ ký / không khớp), huỷ, đồng bộ.</comment>
+
+        <sql>
+            CREATE TABLE payment_transactions (
+                id                        uuid,
+                payment_id                uuid,
+                order_code                bigint,
+                event_type                varchar(64),
+                status_from               varchar(32),
+                status_to                 varchar(32),
+                amount                    bigint,
+                reference                 varchar(64),
+                transaction_at            timestamptz,
+                counter_account_bank_id   varchar(32),
+                counter_account_bank_name varchar(255),
+                counter_account_name      varchar(255),
+                counter_account_number    varchar(64),
+                gateway_code              varchar(16),
+                gateway_desc              varchar(255),
+                signature_valid           boolean,
+                raw_payload               text,
+                occurred_at               timestamptz,
+                created_at                timestamptz,
+                created_by                uuid,
+                updated_at                timestamptz,
+                updated_by                uuid
+            );
+            CREATE INDEX idx_payment_transactions_id ON payment_transactions (id);
+            CREATE INDEX idx_payment_transactions_payment_id ON payment_transactions (payment_id);
+            CREATE INDEX idx_payment_transactions_order_code ON payment_transactions (order_code);
+            CREATE INDEX idx_payment_transactions_reference ON payment_transactions (reference);
+        </sql>
+
+        <rollback>
+            <sql>DROP TABLE payment_transactions;</sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

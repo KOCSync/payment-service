@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="20261120130100-create-table-payout_events" author="PhamPhucThien">
+        <preConditions onFail="MARK_RAN">
+            <not><tableExists tableName="payout_events"/></not>
+        </preConditions>
+        <comment>Nhật ký lệnh chi append-only: tạo, gửi PayOS (nhận / từ chối / chưa rõ), đối soát.</comment>
+
+        <sql>
+            CREATE TABLE payout_events (
+                id                uuid,
+                payout_id         uuid,
+                event_type        varchar(64),
+                status_from       varchar(32),
+                status_to         varchar(32),
+                amount            bigint,
+                payos_code        varchar(32),
+                payos_desc        varchar(500),
+                approval_state    varchar(32),
+                transaction_state varchar(32),
+                raw_payload       text,
+                occurred_at       timestamptz,
+                created_at        timestamptz,
+                created_by        varchar(255),
+                updated_at        timestamptz,
+                updated_by        varchar(255)
+            );
+            CREATE INDEX idx_payout_events_id ON payout_events (id);
+            CREATE INDEX idx_payout_events_payout_id ON payout_events (payout_id, occurred_at);
+        </sql>
+
+        <rollback>
+            <sql>DROP TABLE payout_events;</sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

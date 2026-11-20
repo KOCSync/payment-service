@@ -1,0 +1,24 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:payment;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+  liquibase:
+    enabled: false
+
+app:
+  security:
+    jwk-set-uri: http://localhost:1/jwks.json
+  internal:
+    secret: test-internal-secret
+  payos:
+    client-id: test-client
+    api-key: test-api-key
+    checksum-key: test-checksum-key
+  payment:
+    return-url: https://ko-sync.io.vn/business/payments/result
+    cancel-url: https://ko-sync.io.vn/business/payments/result
+    link-ttl: 15m

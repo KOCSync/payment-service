@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="20261120100000-create-table-payments" author="PhamPhucThien">
+        <preConditions onFail="MARK_RAN">
+            <not><tableExists tableName="payments"/></not>
+        </preConditions>
+        <comment>Thanh toán PayOS: 1 dòng = 1 link (order_code duy nhất theo merchant). amount tính bằng VND.</comment>
+
+        <sql>
+            CREATE TABLE payments (
+                id                  uuid,
+                order_code          bigint,
+                payer_user_id       uuid,
+                business_profile_id uuid,
+                reference_type      varchar(32),
+                reference_id        uuid,
+                amount              bigint,
+                currency            varchar(8),
+                description         varchar(255),
+                status              varchar(32),
+                payment_link_id     varchar(64),
+                checkout_url        varchar(512),
+                qr_code             text,
+                expired_at          timestamptz,
+                paid_at             timestamptz,
+                bank_reference      varchar(64),
+                status_reason       varchar(255),
+                created_at          timestamptz,
+                created_by          uuid,
+                updated_at          timestamptz,
+                updated_by          uuid
+            );
+            CREATE INDEX idx_payments_id ON payments (id);
+            CREATE INDEX idx_payments_order_code ON payments (order_code);
+            CREATE INDEX idx_payments_payer_user_id ON payments (payer_user_id);
+            CREATE INDEX idx_payments_reference_type_reference_id ON payments (reference_type, reference_id);
+        </sql>
+
+        <rollback>
+            <sql>DROP TABLE payments;</sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

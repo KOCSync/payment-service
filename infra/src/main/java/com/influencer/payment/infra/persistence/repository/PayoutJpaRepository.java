@@ -1,0 +1,40 @@
+package com.influencer.payment.infra.persistence.repository;
+
+import com.influencer.payment.core.domain.model.PayoutStatus;
+import com.influencer.payment.infra.persistence.entity.PayoutJpaEntity;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+import java.time.Instant;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+public interface PayoutJpaRepository extends JpaRepository<PayoutJpaEntity, UUID> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from PayoutJpaEntity p where p.id = :id")
+    Optional<PayoutJpaEntity> findByIdForUpdate(@Param("id") UUID id);
+
+    @Query("select count(p) > 0 from PayoutJpaEntity p where p.sourceType = :type and p.sourceId = :sid "
+            + "and p.status not in :closed")
+    boolean existsBySourceAndStatusNotIn(@Param("type") String type, @Param("sid") String sourceId,
+                                         @Param("closed") Collection<PayoutStatus> closed);
+
+    @Query("select p from PayoutJpaEntity p where "
+            + "(p.status = com.influencer.payment.core.domain.model.PayoutStatus.PENDING "
+            + "  and (p.lastAttemptAt is null or p.lastAttemptAt < :attemptBefore)) "
+            + "or (p.status = com.influencer.payment.core.domain.model.PayoutStatus.PROCESSING "
+            + "  and (p.lastSyncedAt is null or p.lastSyncedAt < :syncBefore)) "
+            + "order by p.createdAt")
+    List<PayoutJpaEntity> findDue(@Param("attemptBefore") Instant attemptBefore,
+                                  @Param("syncBefore") Instant syncBefore, Pageable page);
+
+    @Query("select p from PayoutJpaEntity p where (:status is null or p.status = :status) order by p.createdAt desc")
+    List<PayoutJpaEntity> findRecent(@Param("status") PayoutStatus status, Pageable page);
+}
