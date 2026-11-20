@@ -1,0 +1,263 @@
+package com.influencer.payment.core.application.service;
+
+import com.influencer.payment.core.application.port.in.CreatePayoutCommand;
+import com.influencer.payment.core.application.port.out.PayosPayoutGatewayPort;
+import com.influencer.payment.core.application.port.out.PayoutEventLogPort;
+import com.influencer.payment.core.application.port.out.PayoutRepositoryPort;
+import com.influencer.payment.core.application.port.out.TransactionRunner;
+import com.influencer.payment.core.domain.exception.InvalidPaymentStateException;
+import com.influencer.payment.core.domain.exception.PayosRejectedException;
+import com.influencer.payment.core.domain.exception.PayosUnavailableException;
+import com.influencer.payment.core.domain.exception.PayoutNotConfiguredException;
+import com.influencer.payment.core.domain.model.Payout;
+import com.influencer.payment.core.domain.model.PayoutEvent;
+import com.influencer.payment.core.domain.model.PayoutEventType;
+import com.influencer.payment.core.domain.model.PayoutStatus;
+import org.junit.jupiter.api.Test;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.function.Supplier;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class PayoutServiceTest {
+
+    private final MutableClock clock = new MutableClock(Instant.parse("2026-11-20T03:00:00Z"));
+    private final FakeRepo repo = new FakeRepo();
+    private final FakeEvents events = new FakeEvents();
+    private final FakeGateway payos = new FakeGateway();
+    private final PayoutService service = new PayoutService(repo, events, payos, new DirectTx(), clock,
+            2_000, 50_000_000, 3, Duration.ofMinutes(2), Duration.ofMinutes(2), 50);
+
+    private static CreatePayoutCommand cmd(String sourceId) {
+        return new CreatePayoutCommand(150_000, "Chi tra KOC", "970415", "0123456789", List.of("koc_payout"),
+                sourceId == null ? null : "CAMPAIGN_TASK", sourceId, UUID.randomUUID());
+    }
+
+    @Test
+    void createSubmitsWithStableIdempotencyKeyThenSyncsToSucceeded() {
+        Payout p = service.create(cmd("task-1"), "admin:u1");
+        assertThat(p.getStatus()).isEqualTo(PayoutStatus.PROCESSING);
+        assertThat(payos.submits).hasSize(1);
+        assertThat(payos.keys).containsExactly(p.getId().toString());
+        assertThat(payos.submits.get(0).referenceId()).isEqualTo(p.getReferenceId()).hasSize(32);
+        assertThat(types(p)).containsExactly(PayoutEventType.CREATED, PayoutEventType.SUBMITTED);
+
+        payos.state = "SUCCEEDED";
+        clock.plus(Duration.ofMinutes(3));
+        assertThat(service.reconcileDue()).isEqualTo(1);
+        Payout done = service.get(p.getId());
+        assertThat(done.getStatus()).isEqualTo(PayoutStatus.SUCCEEDED);
+        assertThat(done.getCompletedAt()).isNotNull();
+        assertThat(done.getToAccountName()).isEqualTo("NGUYEN VAN A");
+        assertThat(types(p)).endsWith(PayoutEventType.STATUS_SYNCED);
+    }
+
+    @Test
+    void rejectedMeansFailedAndAllowsNewPayoutForSameSource() {
+        payos.reject = true;
+        Payout p = service.create(cmd("task-2"), "admin:u1");
+        assertThat(p.getStatus()).isEqualTo(PayoutStatus.FAILED);
+        assertThat(p.getErrorCode()).isEqualTo("231");
+        assertThat(types(p)).containsExactly(PayoutEventType.CREATED, PayoutEventType.SUBMIT_REJECTED);
+
+        payos.reject = false;
+        assertThat(service.create(cmd("task-2"), "admin:u1").getStatus()).isEqualTo(PayoutStatus.PROCESSING);
+    }
+
+    @Test
+    void duplicateSourceBlockedWhileActive() {
+        service.create(cmd("task-3"), "admin:u1");
+        assertThatThrownBy(() -> service.create(cmd("task-3"), "admin:u1"))
+                .isInstanceOf(InvalidPaymentStateException.class);
+        assertThat(payos.submits).hasSize(1);
+    }
+
+    @Test
+    void unknownResultStaysPendingAndReconcileFindsItWithoutResending() {
+        payos.unavailableAfterAccept = true; // PayOS nhận nhưng phản hồi bị mất
+        Payout p = service.create(cmd("task-4"), "admin:u1");
+        assertThat(p.getStatus()).isEqualTo(PayoutStatus.PENDING);
+        assertThat(types(p)).containsExactly(PayoutEventType.CREATED, PayoutEventType.SUBMIT_UNKNOWN);
+
+        payos.unavailableAfterAccept = false;
+        clock.plus(Duration.ofMinutes(3));
+        service.reconcileDue();
+        assertThat(service.get(p.getId()).getStatus()).isEqualTo(PayoutStatus.PROCESSING);
+        assertThat(payos.remote).hasSize(1);
+        assertThat(payos.submits).hasSize(1); // không gửi lại vì PayOS đã có
+    }
+
+    @Test
+    void neverReachedPayosIsResentWithSameKeyUntilMaxAttempts() {
+        payos.down = true;
+        Payout p = service.create(cmd(null), "admin:u1");
+        for (int i = 0; i < 5; i++) {
+            clock.plus(Duration.ofMinutes(3));
+            service.reconcileDue();
+        }
+        Payout after = service.get(p.getId());
+        assertThat(after.getStatus()).isEqualTo(PayoutStatus.PENDING);
+        assertThat(after.getSubmitAttempts()).isEqualTo(3);
+        assertThat(payos.keys).hasSize(3).containsOnly(p.getId().toString());
+
+        payos.down = false;
+        clock.plus(Duration.ofMinutes(3));
+        service.reconcileDue();
+        assertThat(service.get(p.getId()).getSubmitAttempts()).isEqualTo(3); // không tự gửi lần 4
+        assertThat(service.sync(p.getId(), "admin:u1").getStatus()).isEqualTo(PayoutStatus.PENDING);
+    }
+
+    @Test
+    void lookupUnavailableNeverResendsBlindly() {
+        payos.down = true;
+        Payout p = service.create(cmd(null), "admin:u1");
+        payos.down = false;
+        payos.lookupDown = true;
+        clock.plus(Duration.ofMinutes(3));
+        service.reconcileDue();
+        assertThat(payos.keys).hasSize(1);
+        assertThat(types(p)).endsWith(PayoutEventType.SYNC_FAILED);
+    }
+
+    @Test
+    void reversedAfterSucceeded() {
+        Payout p = service.create(cmd("task-5"), "admin:u1");
+        payos.state = "SUCCEEDED";
+        service.sync(p.getId(), "admin:u1");
+        payos.state = "REVERSED";
+        assertThat(service.sync(p.getId(), "admin:u1").getStatus()).isEqualTo(PayoutStatus.REVERSED);
+        payos.state = "SUCCEEDED";
+        assertThat(service.sync(p.getId(), "admin:u1").getStatus()).isEqualTo(PayoutStatus.REVERSED);
+    }
+
+    @Test
+    void validationAndNotConfigured() {
+        assertThatThrownBy(() -> service.create(new CreatePayoutCommand(1_000, "x", "970415", "0123456789",
+                null, null, null, null), "a")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.create(new CreatePayoutCommand(60_000_000, "x", "970415", "0123456789",
+                null, null, null, null), "a")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.create(new CreatePayoutCommand(5_000, "Chi trả có dấu", "970415",
+                "0123456789", null, null, null, null), "a")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.create(new CreatePayoutCommand(5_000, "ok", "9704", "0123456789",
+                null, null, null, null), "a")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.create(new CreatePayoutCommand(5_000, "ok", "970415", "0123456789",
+                null, "CAMPAIGN_TASK", null, null), "a")).isInstanceOf(IllegalArgumentException.class);
+
+        PayoutService off = new PayoutService(repo, events, PayosPayoutGatewayPort.NOT_CONFIGURED, new DirectTx(),
+                clock, 2_000, 50_000_000, 3, Duration.ofMinutes(2), Duration.ofMinutes(2), 50);
+        assertThatThrownBy(() -> off.create(cmd(null), "a")).isInstanceOf(PayoutNotConfiguredException.class);
+        assertThat(off.reconcileDue()).isZero();
+        assertThat(repo.rows).isEmpty();
+    }
+
+    // ------------------------------------------------------------------------------------------
+
+    private List<PayoutEventType> types(Payout p) {
+        return events.findByPayoutId(p.getId()).stream().map(PayoutEvent::eventType).toList();
+    }
+
+    static final class FakeGateway implements PayosPayoutGatewayPort {
+        final List<PayoutRequest> submits = new ArrayList<>();
+        final List<String> keys = new ArrayList<>();
+        final Map<String, PayoutRequest> remote = new HashMap<>();
+        String state = "PROCESSING";
+        boolean reject;
+        boolean down;
+        boolean lookupDown;
+        boolean unavailableAfterAccept;
+
+        @Override public boolean isConfigured() { return true; }
+
+        @Override
+        public Payout.Remote submit(PayoutRequest r, String key) {
+            keys.add(key);
+            if (down) throw new PayosUnavailableException("timeout", null);
+            if (reject) throw new PayosRejectedException("231", "Số dư không đủ");
+            submits.add(r);
+            remote.put(r.referenceId(), r);
+            if (unavailableAfterAccept) throw new PayosUnavailableException("read timeout", null);
+            return remoteOf(r);
+        }
+
+        @Override
+        public Payout.Remote get(String id) {
+            return remoteOf(remote.values().stream().filter(r -> ("po-" + r.referenceId()).equals(id)).findFirst()
+                    .orElseThrow());
+        }
+
+        @Override
+        public Optional<Payout.Remote> findByReferenceId(String ref) {
+            if (lookupDown) throw new PayosUnavailableException("timeout", null);
+            return Optional.ofNullable(remote.get(ref)).map(this::remoteOf);
+        }
+
+        @Override public Map<String, Object> balance() { return Map.of("balance", 1); }
+
+        private Payout.Remote remoteOf(PayoutRequest r) {
+            return new Payout.Remote("po-" + r.referenceId(), r.referenceId(), "PROCESSING", state, "NGUYEN VAN A",
+                    "SUCCEEDED".equals(state) ? "FT123" : null, null, null, "{}");
+        }
+    }
+
+    static final class FakeRepo implements PayoutRepositoryPort {
+        final Map<UUID, Payout> rows = new HashMap<>();
+
+        @Override public Payout save(Payout p) { rows.put(p.getId(), p); return p; }
+        @Override public Optional<Payout> findById(UUID id) { return Optional.ofNullable(rows.get(id)); }
+        @Override public Optional<Payout> findByIdForUpdate(UUID id) { return findById(id); }
+
+        @Override
+        public boolean existsActiveBySource(String type, String sid) {
+            return rows.values().stream().anyMatch(p -> type.equals(p.getSourceType()) && sid.equals(p.getSourceId())
+                    && p.getStatus() != PayoutStatus.FAILED && p.getStatus() != PayoutStatus.CANCELLED);
+        }
+
+        @Override
+        public List<Payout> findDueForReconcile(Instant attemptBefore, Instant syncBefore, int limit) {
+            return rows.values().stream().filter(p ->
+                    (p.getStatus() == PayoutStatus.PENDING
+                            && (p.getLastAttemptAt() == null || p.getLastAttemptAt().isBefore(attemptBefore)))
+                            || (p.getStatus() == PayoutStatus.PROCESSING
+                            && (p.getLastSyncedAt() == null || p.getLastSyncedAt().isBefore(syncBefore))))
+                    .sorted(Comparator.comparing(Payout::getCreatedAt)).limit(limit).toList();
+        }
+
+        @Override
+        public List<Payout> findRecent(PayoutStatus status, int limit) {
+            return rows.values().stream().filter(p -> status == null || p.getStatus() == status).limit(limit).toList();
+        }
+    }
+
+    static final class FakeEvents implements PayoutEventLogPort {
+        final List<PayoutEvent> all = new ArrayList<>();
+        @Override public void append(PayoutEvent e) { all.add(e); }
+        @Override public List<PayoutEvent> findByPayoutId(UUID id) {
+            return all.stream().filter(e -> e.payoutId().equals(id)).toList();
+        }
+    }
+
+    static final class DirectTx implements TransactionRunner {
+        @Override public <T> T inTransaction(Supplier<T> work) { return work.get(); }
+    }
+
+    static final class MutableClock extends Clock {
+        private Instant now;
+        MutableClock(Instant now) { this.now = now; }
+        void plus(Duration d) { now = now.plus(d); }
+        @Override public ZoneOffset getZone() { return ZoneOffset.UTC; }
+        @Override public Clock withZone(java.time.ZoneId zone) { return this; }
+        @Override public Instant instant() { return now; }
+    }
+}

@@ -30,6 +30,8 @@ public class GlobalExceptionHandler {
 
     static {
         CODE_BY_EXCEPTION.put(PaymentNotFoundException.class, ErrorCode.PAY_001);
+        CODE_BY_EXCEPTION.put(com.influencer.payment.core.domain.exception.PayoutNotFoundException.class, ErrorCode.PAY_001);
+        CODE_BY_EXCEPTION.put(com.influencer.payment.core.domain.exception.PayoutNotConfiguredException.class, ErrorCode.PAY_005);
         CODE_BY_EXCEPTION.put(InvalidPaymentStateException.class, ErrorCode.PAY_002);
         CODE_BY_EXCEPTION.put(PayosException.class, ErrorCode.PAY_003);
         CODE_BY_EXCEPTION.put(InvalidSignatureException.class, ErrorCode.PAY_004);
@@ -51,6 +53,11 @@ public class GlobalExceptionHandler {
             MethodArgumentTypeMismatchException.class})
     public ResponseEntity<ErrorResponse> handleMalformed(Exception ex, HttpServletRequest request) {
         return build(ErrorCode.REQ_002, "Malformed request: " + request.getRequestURI(), null);
+    }
+
+    @ExceptionHandler(org.springframework.web.server.ResponseStatusException.class)
+    public ResponseEntity<ErrorResponse> handleStatus(org.springframework.web.server.ResponseStatusException ex) {
+        return build(ErrorCode.NOT_FOUND, "Not found", null);
     }
 
     @ExceptionHandler(AccessDeniedException.class)

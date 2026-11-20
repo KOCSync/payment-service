@@ -41,6 +41,26 @@ app:
     client-id: ${PAYOS_CLIENT_ID:}
     api-key: ${PAYOS_API_KEY:}
     checksum-key: ${PAYOS_CHECKSUM_KEY:}
+    # Kênh CHI (my.payos.vn → Kênh chuyển tiền): key RIÊNG với kênh thu. Cả 3 trống = tắt chi hộ.
+    # IP gọi đi của VPS BE phải có trong "Quản lý IP" của kênh chuyển tiền.
+    payout:
+      client-id: ${PAYOS_PAYOUT_CLIENT_ID:}
+      api-key: ${PAYOS_PAYOUT_API_KEY:}
+      checksum-key: ${PAYOS_PAYOUT_CHECKSUM_KEY:}
+      # Kiểm tra chữ ký header x-signature của phản hồi. Sai → coi như chưa biết kết quả (không chi lại).
+      verify-response-signature: ${PAYOS_PAYOUT_VERIFY_RESPONSE:true}
+  payout:
+    min-amount: ${PAYOUT_MIN_AMOUNT:2000}
+    max-amount: ${PAYOUT_MAX_AMOUNT:50000000}
+    # Service nội bộ gọi /api/v1/internal/payouts (header X-Payout-Secret). Trống = tắt.
+    # KHÔNG dùng chung internal secret của hệ thống.
+    internal-secret: ${PAYOUT_INTERNAL_SECRET:}
+    reconcile-enabled: ${PAYOUT_RECONCILE_ENABLED:true}
+    reconcile-interval: ${PAYOUT_RECONCILE_INTERVAL:PT2M}
+    retry-after: ${PAYOUT_RETRY_AFTER:PT2M}
+    sync-every: ${PAYOUT_SYNC_EVERY:PT2M}
+    max-submit-attempts: ${PAYOUT_MAX_SUBMIT_ATTEMPTS:5}
+    reconcile-batch: ${PAYOUT_RECONCILE_BATCH:50}
   payment:
     # PayOS chuyển trình duyệt về đây (kèm ?code=&id=&cancel=&status=&orderCode=) — frontend gọi /sync để chắc chắn.
     return-url: ${PAYMENT_RETURN_URL:http://localhost:5173/business/payments/result}

@@ -39,4 +39,24 @@ public class UseCaseConfig {
         return new PaymentService(repository, transactionLog, gateway, transactionRunner, clock,
                 () -> clock.millis() * 1000 + random.nextInt(1000), returnUrl, cancelUrl, linkTtl);
     }
+
+    @Bean
+    @SuppressWarnings("java:S107")
+    com.influencer.payment.core.application.service.PayoutService payoutService(
+            com.influencer.payment.core.application.port.out.PayoutRepositoryPort repository,
+            com.influencer.payment.core.application.port.out.PayoutEventLogPort events,
+            com.influencer.payment.core.application.port.out.PayosPayoutGatewayPort gateway,
+            TransactionRunner transactionRunner, Clock clock,
+            @Value("${app.payout.min-amount}") long minAmount,
+            @Value("${app.payout.max-amount}") long maxAmount,
+            @Value("${app.payout.max-submit-attempts}") int maxAttempts,
+            @Value("${app.payout.retry-after}") Duration retryAfter,
+            @Value("${app.payout.sync-every}") Duration syncEvery,
+            @Value("${app.payout.reconcile-batch}") int batch) {
+        if (minAmount < 1000 || maxAmount < minAmount) {
+            throw new IllegalStateException("PAYOUT_MIN_AMOUNT >= 1000 và PAYOUT_MAX_AMOUNT >= PAYOUT_MIN_AMOUNT");
+        }
+        return new com.influencer.payment.core.application.service.PayoutService(repository, events, gateway,
+                transactionRunner, clock, minAmount, maxAmount, maxAttempts, retryAfter, syncEvery, batch);
+    }
 }

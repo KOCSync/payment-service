@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="20261120130000-create-table-payouts" author="PhamPhucThien">
+        <preConditions onFail="MARK_RAN">
+            <not><tableExists tableName="payouts"/></not>
+        </preConditions>
+        <comment>Lệnh chi hộ PayOS (chuyển tiền tới tài khoản ngân hàng, vd trả KOC). Idempotency key = id.</comment>
+
+        <sql>
+            CREATE TABLE payouts (
+                id                      uuid,
+                reference_id            varchar(64),
+                amount                  bigint,
+                description             varchar(64),
+                to_bin                  varchar(16),
+                to_account_number       varchar(64),
+                to_account_name         varchar(255),
+                category                varchar(500),
+                source_type             varchar(64),
+                source_id               varchar(128),
+                recipient_koc_id        uuid,
+                status                  varchar(32),
+                payos_payout_id         varchar(128),
+                payos_approval_state    varchar(32),
+                payos_transaction_state varchar(32),
+                bank_reference          varchar(128),
+                error_code              varchar(64),
+                error_message           varchar(500),
+                submit_attempts         integer,
+                last_attempt_at         timestamptz,
+                last_synced_at          timestamptz,
+                completed_at            timestamptz,
+                created_at              timestamptz,
+                created_by              varchar(255),
+                updated_at              timestamptz,
+                updated_by              varchar(255)
+            );
+            CREATE INDEX idx_payouts_id ON payouts (id);
+            CREATE INDEX idx_payouts_reference_id ON payouts (reference_id);
+            CREATE INDEX idx_payouts_status_created_at ON payouts (status, created_at);
+            CREATE INDEX idx_payouts_source ON payouts (source_type, source_id);
+            CREATE INDEX idx_payouts_recipient_koc_id ON payouts (recipient_koc_id);
+        </sql>
+
+        <rollback>
+            <sql>DROP TABLE payouts;</sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

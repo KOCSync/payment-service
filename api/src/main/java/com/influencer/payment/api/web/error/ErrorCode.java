@@ -10,6 +10,9 @@ public enum ErrorCode {
     PAY_002("PAY_002", HttpStatus.CONFLICT, "Conflict"),
     PAY_003("PAY_003", HttpStatus.BAD_GATEWAY, "Bad Gateway"),
     PAY_004("PAY_004", HttpStatus.BAD_REQUEST, "Bad Request"),
+    /** Chưa cấu hình kênh chi PayOS. */
+    PAY_005("PAY_005", HttpStatus.SERVICE_UNAVAILABLE, "Service Unavailable"),
+    NOT_FOUND("NOT_FOUND", HttpStatus.NOT_FOUND, "Not Found"),
     REQ_001("REQ_001", HttpStatus.BAD_REQUEST, "Bad Request"),
     REQ_002("REQ_002", HttpStatus.BAD_REQUEST, "Bad Request"),
     REQ_003("REQ_003", HttpStatus.BAD_REQUEST, "Bad Request"),
