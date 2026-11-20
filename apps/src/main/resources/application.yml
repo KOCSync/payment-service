@@ -1,0 +1,65 @@
+server:
+  port: ${SERVER_PORT:8089}
+
+spring:
+  application:
+    name: payment-service
+
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/payment_db}
+    username: ${DB_USERNAME:influencer}
+    password: ${DB_PASSWORD:influencer123}
+    hikari:
+      maximum-pool-size: 5
+      minimum-idle: 1
+      connection-timeout: 5000
+
+  jpa:
+    open-in-view: false
+    hibernate:
+      # Schema do database-migration (changelog/payment/) tạo — app chỉ validate.
+      ddl-auto: ${JPA_DDL_AUTO:validate}
+      jdbc:
+        time_zone: UTC
+    show-sql: false
+
+  # Local không có Job migration: LIQUIBASE_ENABLED=true để app tự chạy changelog trong infra.
+  liquibase:
+    enabled: ${LIQUIBASE_ENABLED:false}
+    change-log: classpath:db/changelog/db.changelog-master.xml
+
+app:
+  security:
+    jwk-set-uri: ${JWK_SET_URI:http://localhost:8081/.well-known/jwks.json}
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173}
+  # Secret RIÊNG của payment (InternalPaymentController) — mỗi service 1 env.
+  internal:
+    secret: ${PAYMENT_INTERNAL_SECRET:}
+  # PayOS: my.payos.vn → Kênh thanh toán → Thông tin tích hợp. Thiếu key → không khởi động.
+  payos:
+    base-url: ${PAYOS_BASE_URL:https://api-merchant.payos.vn}
+    client-id: ${PAYOS_CLIENT_ID:}
+    api-key: ${PAYOS_API_KEY:}
+    checksum-key: ${PAYOS_CHECKSUM_KEY:}
+  payment:
+    # PayOS chuyển trình duyệt về đây (kèm ?code=&id=&cancel=&status=&orderCode=) — frontend gọi /sync để chắc chắn.
+    return-url: ${PAYMENT_RETURN_URL:http://localhost:5173/business/payments/result}
+    cancel-url: ${PAYMENT_CANCEL_URL:http://localhost:5173/business/payments/result}
+    # Link hết hạn sau khoảng này (0 = không đặt expiredAt).
+    link-ttl: ${PAYMENT_LINK_TTL:15m}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
