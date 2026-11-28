@@ -56,4 +56,14 @@ public class PayoutRepositoryAdapter implements PayoutRepositoryPort {
     public List<Payout> findRecent(PayoutStatus status, int limit) {
         return jpa.findRecent(status, PageRequest.of(0, limit)).stream().map(PayoutJpaEntity::toDomain).toList();
     }
+
+    @Override
+    public List<Payout> findBySource(String sourceType, java.util.Collection<String> sourceIds, PayoutStatus status) {
+        return jpa.findBySource(sourceType, sourceIds, status).stream().map(PayoutJpaEntity::toDomain).toList();
+    }
+
+    @Override
+    public List<Payout> findByRecipientKoc(UUID kocId) {
+        return jpa.findByRecipientKocIdOrderByCreatedAtDesc(kocId).stream().map(PayoutJpaEntity::toDomain).toList();
+    }
 }

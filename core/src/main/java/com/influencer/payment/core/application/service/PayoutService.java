@@ -102,6 +102,30 @@ public class PayoutService implements PayoutUseCase {
         return repository.findRecent(status, Math.max(1, Math.min(limit, MAX_LIST)));
     }
 
+    static final int MAX_STATS_SOURCES = 5000;
+
+    @Override
+    public List<Payout> succeededBySource(String sourceType, java.util.Collection<String> sourceIds) {
+        if (sourceType == null || sourceType.isBlank()) {
+            throw new IllegalArgumentException("sourceType bắt buộc");
+        }
+        if (sourceIds == null || sourceIds.isEmpty()) {
+            return List.of();
+        }
+        if (sourceIds.size() > MAX_STATS_SOURCES) {
+            throw new IllegalArgumentException("Tối đa " + MAX_STATS_SOURCES + " sourceId mỗi lần");
+        }
+        return repository.findBySource(sourceType, java.util.Set.copyOf(sourceIds), PayoutStatus.SUCCEEDED);
+    }
+
+    @Override
+    public List<Payout> byRecipientKoc(UUID kocId) {
+        if (kocId == null) {
+            throw new IllegalArgumentException("kocId bắt buộc");
+        }
+        return repository.findByRecipientKoc(kocId);
+    }
+
     @Override
     public List<PayoutEvent> events(UUID id) {
         get(id);

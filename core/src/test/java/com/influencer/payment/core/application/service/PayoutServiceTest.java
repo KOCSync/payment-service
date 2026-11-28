@@ -46,6 +46,28 @@ class PayoutServiceTest {
     }
 
     @Test
+    void statsQueriesOnlySucceededBySourceAndAllByKoc() {
+        Payout a = service.create(cmd("task-a"), "admin:u1");
+        service.create(cmd("task-b"), "admin:u1");
+        payos.state = "SUCCEEDED";
+        clock.plus(Duration.ofMinutes(3));
+        service.reconcileDue();   // cả hai SUCCEEDED
+        payos.state = "PROCESSING";
+        Payout pending = service.create(cmd("task-c"), "admin:u1");
+
+        assertThat(service.succeededBySource("CAMPAIGN_TASK", List.of("task-a", "task-c", "x")))
+                .extracting(Payout::getSourceId).containsExactly("task-a");
+        assertThat(service.succeededBySource("CAMPAIGN_TASK", List.of())).isEmpty();
+        assertThatThrownBy(() -> service.succeededBySource(" ", List.of("task-a")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.succeededBySource("CAMPAIGN_TASK",
+                java.util.stream.IntStream.range(0, 5001).mapToObj(String::valueOf).toList()))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(service.byRecipientKoc(a.getRecipientKocId())).containsExactly(a);
+        assertThat(service.byRecipientKoc(pending.getRecipientKocId())).hasSize(1);
+    }
+
+    @Test
     void createSubmitsWithStableIdempotencyKeyThenSyncsToSucceeded() {
         Payout p = service.create(cmd("task-1"), "admin:u1");
         assertThat(p.getStatus()).isEqualTo(PayoutStatus.PROCESSING);
@@ -237,6 +259,17 @@ class PayoutServiceTest {
         @Override
         public List<Payout> findRecent(PayoutStatus status, int limit) {
             return rows.values().stream().filter(p -> status == null || p.getStatus() == status).limit(limit).toList();
+        }
+
+        @Override
+        public List<Payout> findBySource(String type, java.util.Collection<String> ids, PayoutStatus status) {
+            return rows.values().stream().filter(p -> type.equals(p.getSourceType()) && ids.contains(p.getSourceId())
+                    && p.getStatus() == status).toList();
+        }
+
+        @Override
+        public List<Payout> findByRecipientKoc(UUID kocId) {
+            return rows.values().stream().filter(p -> kocId.equals(p.getRecipientKocId())).toList();
         }
     }
 

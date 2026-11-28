@@ -18,6 +18,12 @@ public interface PayoutUseCase {
 
     List<Payout> list(PayoutStatus status, int limit);
 
+    /** Analytics: lệnh chi SUCCEEDED theo nguồn (vd CAMPAIGN_TASK + taskId). Tối đa 5000 sourceId. */
+    List<Payout> succeededBySource(String sourceType, java.util.Collection<String> sourceIds);
+
+    /** Analytics: mọi lệnh chi của KOC (analytics tự gom tổng / theo tháng). */
+    List<Payout> byRecipientKoc(UUID kocId);
+
     List<PayoutEvent> events(UUID id);
 
     /** Đọc trạng thái mới nhất từ PayOS (PENDING: tra theo referenceId rồi gửi lại nếu PayOS chưa có). */
