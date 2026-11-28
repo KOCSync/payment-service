@@ -35,6 +35,12 @@ public interface PayoutJpaRepository extends JpaRepository<PayoutJpaEntity, UUID
     List<PayoutJpaEntity> findDue(@Param("attemptBefore") Instant attemptBefore,
                                   @Param("syncBefore") Instant syncBefore, Pageable page);
 
+    @Query("select p from PayoutJpaEntity p where p.sourceType = :type and p.sourceId in :ids and p.status = :status")
+    List<PayoutJpaEntity> findBySource(@Param("type") String type, @Param("ids") Collection<String> sourceIds,
+                                       @Param("status") PayoutStatus status);
+
+    List<PayoutJpaEntity> findByRecipientKocIdOrderByCreatedAtDesc(UUID recipientKocId);
+
     @Query("select p from PayoutJpaEntity p where (:status is null or p.status = :status) order by p.createdAt desc")
     List<PayoutJpaEntity> findRecent(@Param("status") PayoutStatus status, Pageable page);
 }

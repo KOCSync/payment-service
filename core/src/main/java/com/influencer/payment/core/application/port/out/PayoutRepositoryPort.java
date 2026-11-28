@@ -25,4 +25,10 @@ public interface PayoutRepositoryPort {
 
     /** Mới nhất trước; {@code status} null = tất cả. */
     List<Payout> findRecent(PayoutStatus status, int limit);
+
+    /** Thống kê (analytics): lệnh chi theo nguồn, chỉ trạng thái {@code status}. */
+    List<Payout> findBySource(String sourceType, java.util.Collection<String> sourceIds, PayoutStatus status);
+
+    /** Thống kê (analytics): mọi lệnh chi của một KOC. */
+    List<Payout> findByRecipientKoc(UUID kocId);
 }
