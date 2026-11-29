@@ -39,6 +39,9 @@ public interface PayoutJpaRepository extends JpaRepository<PayoutJpaEntity, UUID
     List<PayoutJpaEntity> findBySource(@Param("type") String type, @Param("ids") Collection<String> sourceIds,
                                        @Param("status") PayoutStatus status);
 
+    @Query("select p from PayoutJpaEntity p where p.sourceType = :type and p.sourceId in :ids order by p.createdAt desc")
+    List<PayoutJpaEntity> findAllBySource(@Param("type") String type, @Param("ids") Collection<String> sourceIds);
+
     List<PayoutJpaEntity> findByRecipientKocIdOrderByCreatedAtDesc(UUID recipientKocId);
 
     @Query("select p from PayoutJpaEntity p where (:status is null or p.status = :status) order by p.createdAt desc")

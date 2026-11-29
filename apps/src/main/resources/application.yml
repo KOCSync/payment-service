@@ -67,6 +67,16 @@ app:
     cancel-url: ${PAYMENT_CANCEL_URL:http://localhost:5173/business/payments/result}
     # Link hết hạn sau khoảng này (0 = không đặt expiredAt).
     link-ttl: ${PAYMENT_LINK_TTL:15m}
+  # Invoice chiến dịch: PayOS chuyển về trang chiến dịch ({campaignId} được thay), FE gọi /payments/{id}/sync.
+  campaign-invoice:
+    return-url: ${CAMPAIGN_INVOICE_RETURN_URL:http://localhost:5173/business/campaigns/{campaignId}}
+  # Đọc campaign / lời mời / task bằng JWT của business (campaign-service tự kiểm quyền).
+  campaign:
+    base-url: ${CAMPAIGN_BASE_URL:http://localhost:8083}
+  # Tài khoản nhận tiền của KOC (koc-service API nội bộ).
+  koc:
+    base-url: ${KOC_BASE_URL:http://localhost:8082}
+    internal-secret: ${KOC_INTERNAL_SECRET:}
 
 management:
   endpoints:

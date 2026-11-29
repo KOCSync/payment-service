@@ -21,4 +21,10 @@ public interface PaymentRepositoryPort {
     boolean existsByOrderCode(long orderCode);
 
     List<Payment> findByPayer(UUID payerUserId, int limit);
+
+    /** Mọi payment của một đối tượng (vd CAMPAIGN_INVOICE + campaignId), mới nhất trước. */
+    List<Payment> findByReference(String referenceType, UUID referenceId);
+
+    /** Khoá các payment PAID của đối tượng (theo id) — gọi trong {@link TransactionRunner}; tuần tự hoá lệnh chi. */
+    List<Payment> lockPaidByReference(String referenceType, UUID referenceId);
 }

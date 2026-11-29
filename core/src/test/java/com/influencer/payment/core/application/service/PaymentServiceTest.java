@@ -219,6 +219,18 @@ class PaymentServiceTest {
         private final Map<UUID, Payment> store = new HashMap<>();
 
         @Override
+        public List<Payment> findByReference(String referenceType, UUID referenceId) {
+            return store.values().stream().filter(p -> referenceType.equals(p.getReferenceType())
+                    && referenceId.equals(p.getReferenceId())).toList();
+        }
+
+        @Override
+        public List<Payment> lockPaidByReference(String referenceType, UUID referenceId) {
+            return findByReference(referenceType, referenceId).stream()
+                    .filter(p -> p.getStatus() == PaymentStatus.PAID).toList();
+        }
+
+        @Override
         public Payment save(Payment payment) {
             store.put(payment.getId(), payment);
             return payment;

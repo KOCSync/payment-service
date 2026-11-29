@@ -33,6 +33,8 @@ public class GlobalExceptionHandler {
         CODE_BY_EXCEPTION.put(com.influencer.payment.core.domain.exception.PayoutNotFoundException.class, ErrorCode.PAY_001);
         CODE_BY_EXCEPTION.put(com.influencer.payment.core.domain.exception.PayoutNotConfiguredException.class, ErrorCode.PAY_005);
         CODE_BY_EXCEPTION.put(InvalidPaymentStateException.class, ErrorCode.PAY_002);
+        CODE_BY_EXCEPTION.put(com.influencer.payment.core.domain.exception.UpstreamUnavailableException.class,
+                ErrorCode.PAY_005);
         CODE_BY_EXCEPTION.put(PayosException.class, ErrorCode.PAY_003);
         CODE_BY_EXCEPTION.put(InvalidSignatureException.class, ErrorCode.PAY_004);
         CODE_BY_EXCEPTION.put(OperationNotPermittedException.class, ErrorCode.AUTH_001);
