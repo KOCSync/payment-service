@@ -41,6 +41,19 @@ public class UseCaseConfig {
     }
 
     @Bean
+    com.influencer.payment.core.application.service.CampaignSettlementService campaignSettlementService(
+            com.influencer.payment.core.application.port.out.CampaignGatewayPort campaigns,
+            com.influencer.payment.core.application.port.out.KocPayoutAccountPort accounts,
+            PaymentRepositoryPort paymentRepository,
+            PaymentService paymentService,
+            com.influencer.payment.core.application.service.PayoutService payoutService,
+            Clock clock,
+            @Value("${app.campaign-invoice.return-url}") String returnUrlTemplate) {
+        return new com.influencer.payment.core.application.service.CampaignSettlementService(campaigns, accounts,
+                paymentRepository, paymentService, payoutService, clock, returnUrlTemplate);
+    }
+
+    @Bean
     @SuppressWarnings("java:S107")
     com.influencer.payment.core.application.service.PayoutService payoutService(
             com.influencer.payment.core.application.port.out.PayoutRepositoryPort repository,

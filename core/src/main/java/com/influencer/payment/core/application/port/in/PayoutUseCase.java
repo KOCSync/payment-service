@@ -14,6 +14,15 @@ public interface PayoutUseCase {
     /** Lưu rồi gửi PayOS ngay. Lỗi mạng không ném ra: lệnh chi ở PENDING, job đối soát xử lý tiếp. */
     Payout create(CreatePayoutCommand command, String requestedBy);
 
+    /**
+     * Như {@link #create(CreatePayoutCommand, String)}, {@code guardInTx} chạy trong cùng transaction ngay trước khi
+     * lưu lệnh chi (vd khoá invoice rồi kiểm số tiền còn chi được); ném lỗi → không tạo lệnh chi.
+     */
+    Payout create(CreatePayoutCommand command, String requestedBy, Runnable guardInTx);
+
+    /** Mọi lệnh chi theo nguồn, mới nhất trước. */
+    List<Payout> allBySource(String sourceType, java.util.Collection<String> sourceIds);
+
     Payout get(UUID id);
 
     List<Payout> list(PayoutStatus status, int limit);

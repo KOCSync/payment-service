@@ -68,6 +68,21 @@ class PayoutServiceTest {
     }
 
     @Test
+    void guardRunsInsideCreateAndBlocksWhenItThrows() {
+        assertThatThrownBy(() -> service.create(cmd("inv-1"), "business:u1", () -> {
+            throw new InvalidPaymentStateException("không đủ tiền");
+        })).isInstanceOf(InvalidPaymentStateException.class);
+        assertThat(repo.rows).isEmpty();
+        assertThat(payos.submits).isEmpty();
+
+        int[] runs = {0};
+        Payout p = service.create(cmd("inv-1"), "business:u1", () -> runs[0]++);
+        assertThat(runs[0]).isEqualTo(1);
+        assertThat(service.allBySource("CAMPAIGN_TASK", List.of("inv-1", "x"))).containsExactly(p);
+        assertThat(service.allBySource("CAMPAIGN_TASK", List.of())).isEmpty();
+    }
+
+    @Test
     void createSubmitsWithStableIdempotencyKeyThenSyncsToSucceeded() {
         Payout p = service.create(cmd("task-1"), "admin:u1");
         assertThat(p.getStatus()).isEqualTo(PayoutStatus.PROCESSING);
@@ -259,6 +274,12 @@ class PayoutServiceTest {
         @Override
         public List<Payout> findRecent(PayoutStatus status, int limit) {
             return rows.values().stream().filter(p -> status == null || p.getStatus() == status).limit(limit).toList();
+        }
+
+        @Override
+        public List<Payout> findAllBySource(String type, java.util.Collection<String> ids) {
+            return rows.values().stream().filter(p -> type.equals(p.getSourceType()) && ids.contains(p.getSourceId()))
+                    .toList();
         }
 
         @Override

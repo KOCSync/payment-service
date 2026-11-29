@@ -42,6 +42,11 @@ public class PaymentController {
     @PreAuthorize("hasAnyRole('BUSINESS', 'ADMIN')")
     public PaymentResponse create(@Valid @RequestBody CreatePaymentRequest request,
                                   @AuthenticationPrincipal Jwt jwt) {
+        if (com.influencer.payment.core.application.port.in.CampaignSettlementUseCase.INVOICE_REFERENCE
+                .equalsIgnoreCase(request.referenceType() == null ? "" : request.referenceType().strip())) {
+            // Invoice campaign chỉ tạo qua /campaigns/{id}/settlement/invoice (số tiền = ngân sách còn thiếu).
+            throw new IllegalArgumentException("referenceType CAMPAIGN_INVOICE dành riêng cho hoá đơn chiến dịch");
+        }
         CreatePaymentCommand command = new CreatePaymentCommand(request.amount(), request.description(),
                 blankToNull(request.referenceType()), request.referenceId(), blankToNull(request.returnUrl()),
                 blankToNull(request.cancelUrl()), request.buyerName());

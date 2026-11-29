@@ -50,4 +50,15 @@ public class PaymentRepositoryAdapter implements PaymentRepositoryPort {
         return jpa.findByPayerUserIdOrderByCreatedAtDesc(payerUserId, PageRequest.of(0, limit)).stream()
                 .map(PaymentJpaEntity::toDomain).toList();
     }
+
+    @Override
+    public List<Payment> findByReference(String referenceType, UUID referenceId) {
+        return jpa.findByReferenceTypeAndReferenceIdOrderByCreatedAtDesc(referenceType, referenceId).stream()
+                .map(PaymentJpaEntity::toDomain).toList();
+    }
+
+    @Override
+    public List<Payment> lockPaidByReference(String referenceType, UUID referenceId) {
+        return jpa.lockPaidByReference(referenceType, referenceId).stream().map(PaymentJpaEntity::toDomain).toList();
+    }
 }

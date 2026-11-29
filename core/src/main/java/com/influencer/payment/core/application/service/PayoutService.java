@@ -75,6 +75,11 @@ public class PayoutService implements PayoutUseCase {
 
     @Override
     public Payout create(CreatePayoutCommand c, String requestedBy) {
+        return create(c, requestedBy, null);
+    }
+
+    @Override
+    public Payout create(CreatePayoutCommand c, String requestedBy, Runnable guardInTx) {
         requireConfigured();
         validate(c);
         Instant now = clock.instant();
@@ -84,6 +89,9 @@ public class PayoutService implements PayoutUseCase {
             if (c.sourceType() != null && repository.existsActiveBySource(c.sourceType(), c.sourceId())) {
                 throw new InvalidPaymentStateException(
                         "Đã có lệnh chi cho " + c.sourceType() + " " + c.sourceId() + " (chưa thất bại / huỷ)");
+            }
+            if (guardInTx != null) {
+                guardInTx.run();
             }
             repository.save(payout);
             events.append(PayoutEvent.of(payout, PayoutEventType.CREATED, null, null, null, null, requestedBy, now));
@@ -103,6 +111,14 @@ public class PayoutService implements PayoutUseCase {
     }
 
     static final int MAX_STATS_SOURCES = 5000;
+
+    @Override
+    public List<Payout> allBySource(String sourceType, java.util.Collection<String> sourceIds) {
+        if (sourceIds == null || sourceIds.isEmpty()) {
+            return List.of();
+        }
+        return repository.findAllBySource(sourceType, java.util.Set.copyOf(sourceIds));
+    }
 
     @Override
     public List<Payout> succeededBySource(String sourceType, java.util.Collection<String> sourceIds) {
