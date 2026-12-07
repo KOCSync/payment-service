@@ -26,6 +26,11 @@ public class Payout {
     private final String sourceType;
     private final String sourceId;
     private final UUID recipientKocId;
+    /**
+     * Phí nền tảng giữ lại (không chuyển cho người nhận). Tiền trừ vào nguồn (vd kinh phí chiến dịch) =
+     * {@code amount + platformFee}; {@code amount} là số thực chuyển.
+     */
+    private long platformFee;
     private final String requestedBy;
     private final Instant createdAt;
 
@@ -65,9 +70,21 @@ public class Payout {
     public static Payout newPending(long amount, String description, String toBin, String toAccountNumber,
                                     List<String> category, String sourceType, String sourceId,
                                     UUID recipientKocId, String requestedBy, Instant now) {
+        return newPending(amount, 0, description, toBin, toAccountNumber, category, sourceType, sourceId,
+                recipientKocId, requestedBy, now);
+    }
+
+    @SuppressWarnings("java:S107")
+    public static Payout newPending(long amount, long platformFee, String description, String toBin,
+                                    String toAccountNumber, List<String> category, String sourceType,
+                                    String sourceId, UUID recipientKocId, String requestedBy, Instant now) {
+        if (platformFee < 0) {
+            throw new IllegalArgumentException("platformFee >= 0");
+        }
         UUID id = UUID.randomUUID();
         Payout p = new Payout(id, id.toString().replace("-", ""), amount, description, toBin, toAccountNumber,
                 category, sourceType, sourceId, recipientKocId, requestedBy, now);
+        p.platformFee = platformFee;
         p.status = PayoutStatus.PENDING;
         p.updatedAt = now;
         return p;
@@ -97,6 +114,21 @@ public class Payout {
         p.completedAt = completedAt;
         p.updatedAt = updatedAt;
         return p;
+    }
+
+    /** {@link #restore} kèm phí nền tảng. */
+    public Payout withPlatformFee(long platformFee) {
+        this.platformFee = Math.max(0, platformFee);
+        return this;
+    }
+
+    public long getPlatformFee() {
+        return platformFee;
+    }
+
+    /** Số tiền trừ vào nguồn chi: thực chuyển + phí nền tảng. */
+    public long budgetAmount() {
+        return amount + platformFee;
     }
 
     public String idempotencyKey() {

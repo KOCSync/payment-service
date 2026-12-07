@@ -47,11 +47,12 @@ public class InternalStatsController {
     }
 
     /** Một lệnh chi, chỉ trường cần cho thống kê. */
+    /** {@code amount}: thực chuyển; {@code platformFee}: phí nền tảng giữ lại (chi phí chiến dịch = tổng hai số). */
     public record PayoutStat(UUID id, String sourceType, String sourceId, UUID recipientKocId, long amount,
-                             String status, Instant createdAt, Instant completedAt) {
+                             long platformFee, String status, Instant createdAt, Instant completedAt) {
         static PayoutStat of(Payout p) {
             return new PayoutStat(p.getId(), p.getSourceType(), p.getSourceId(), p.getRecipientKocId(),
-                    p.getAmount(), p.getStatus().name(), p.getCreatedAt(), p.getCompletedAt());
+                    p.getAmount(), p.getPlatformFee(), p.getStatus().name(), p.getCreatedAt(), p.getCompletedAt());
         }
     }
 
