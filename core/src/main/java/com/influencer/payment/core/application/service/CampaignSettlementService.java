@@ -6,6 +6,7 @@ import com.influencer.payment.core.application.port.in.CreatePaymentCommand;
 import com.influencer.payment.core.application.port.in.CreatePayoutCommand;
 import com.influencer.payment.core.application.port.in.PaymentUseCase;
 import com.influencer.payment.core.application.port.in.PayoutUseCase;
+import com.influencer.payment.core.application.port.out.BusinessPayoutAccountRepositoryPort;
 import com.influencer.payment.core.application.port.out.CampaignGatewayPort;
 import com.influencer.payment.core.application.port.out.CampaignGatewayPort.CampaignInfo;
 import com.influencer.payment.core.application.port.out.CampaignGatewayPort.InvitationInfo;
@@ -14,6 +15,7 @@ import com.influencer.payment.core.application.port.out.KocPayoutAccountPort;
 import com.influencer.payment.core.application.port.out.PaymentRepositoryPort;
 import com.influencer.payment.core.domain.exception.InvalidPaymentStateException;
 import com.influencer.payment.core.domain.exception.OperationNotPermittedException;
+import com.influencer.payment.core.domain.model.BusinessPayoutAccount;
 import com.influencer.payment.core.domain.model.Payment;
 import com.influencer.payment.core.domain.model.PaymentStatus;
 import com.influencer.payment.core.domain.model.Payout;
@@ -37,12 +39,20 @@ import java.util.UUID;
  * Thanh toán theo campaign:
  * <ol>
  *   <li>Business trả invoice PayOS cho phần ngân sách chưa trả (tiền vào tài khoản chung của platform).</li>
- *   <li>KOC xong hết task của mình (ít nhất 1 task, tất cả DONE) → business bấm chi. Mỗi lời mời chi một lần:
- *       campaign giá cố định chi đúng {@code offeredFee}; campaign theo tỷ lệ task chi
+ *   <li>Mỗi task có tỷ lệ % thù lao (tổng 100%). Mỗi lời mời chi một lần. Giá cố định: chi
+ *       {@code offeredFee × Σ tỷ lệ task DONE} — bấm được khi KOC xong hết hoặc chiến dịch đã kết thúc / huỷ
+ *       (task chưa xong tính 0%), không chấm điểm; dữ liệu cũ chưa có tỷ lệ thì xong hết = đủ thù lao.
+ *       Theo tỷ lệ task: KOC xong hết task (ít nhất 1, tất cả DONE) → chi
  *       {@code offeredFee × Σ(tỷ lệ % × điểm / 10)} (làm tròn xuống đồng) — cần mọi task có điểm, tổng tỷ lệ
  *       = 100%, và điểm được chốt bên campaign-service ngay trước khi tạo lệnh chi.</li>
- *   <li>Tổng lệnh chi chưa thất bại / huỷ không vượt tổng invoice đã PAID. Kiểm tra trong cùng transaction
- *       với việc lưu lệnh chi, sau khi khoá các invoice PAID → hai lần bấm song song không chi quá.</li>
+ *   <li>Phí nền tảng {@value CampaignSettlementUseCase#PLATFORM_FEE_PERCENT}%: KOC thực nhận 90% khoản trên, nhưng
+ *       kinh phí chiến dịch vẫn trừ đủ 100% (lệnh chi lưu {@code amount} = thực nhận, {@code platformFee} = phần
+ *       giữ lại).</li>
+ *   <li>Tổng tiền đã trừ (lệnh chi chưa thất bại / huỷ, tính cả phí, cộng hoàn tiền) không vượt tổng invoice đã
+ *       PAID. Kiểm tra trong cùng transaction với việc lưu lệnh chi, sau khi khoá các invoice PAID → hai lần bấm
+ *       song song không chi quá.</li>
+ *   <li>Chiến dịch kết thúc / huỷ và mọi KOC đã hoàn thành đều đã được trả → doanh nghiệp nhận lại phần dư vào
+ *       tài khoản nhận hoàn tiền đã khai.</li>
  * </ol>
  */
 public class CampaignSettlementService implements CampaignSettlementUseCase {
@@ -52,6 +62,7 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
 
     private final CampaignGatewayPort campaigns;
     private final KocPayoutAccountPort accounts;
+    private final BusinessPayoutAccountRepositoryPort businessAccounts;
     private final PaymentRepositoryPort paymentRepository;
     private final PaymentUseCase payments;
     private final PayoutUseCase payouts;
@@ -60,10 +71,12 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
 
     @SuppressWarnings("java:S107")
     public CampaignSettlementService(CampaignGatewayPort campaigns, KocPayoutAccountPort accounts,
+                                     BusinessPayoutAccountRepositoryPort businessAccounts,
                                      PaymentRepositoryPort paymentRepository, PaymentUseCase payments,
                                      PayoutUseCase payouts, Clock clock, String returnUrlTemplate) {
         this.campaigns = Objects.requireNonNull(campaigns);
         this.accounts = Objects.requireNonNull(accounts);
+        this.businessAccounts = Objects.requireNonNull(businessAccounts);
         this.paymentRepository = Objects.requireNonNull(paymentRepository);
         this.payments = Objects.requireNonNull(payments);
         this.payouts = Objects.requireNonNull(payouts);
@@ -73,7 +86,11 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
 
     @Override
     public Summary summary(UUID campaignId, Actor actor, String bearerToken) {
-        CampaignInfo campaign = requireOwnCampaign(campaignId, actor, bearerToken);
+        return summarize(requireOwnCampaign(campaignId, actor, bearerToken), bearerToken);
+    }
+
+    private Summary summarize(CampaignInfo campaign, String bearerToken) {
+        UUID campaignId = campaign.id();
         List<Payment> invoices = paymentRepository.findByReference(INVOICE_REFERENCE, campaignId);
         long paid = paidAmount(invoices);
         List<InvitationInfo> all = campaigns.invitations(campaignId, bearerToken);
@@ -82,28 +99,43 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
 
         long reserved = 0;
         long paidOut = 0;
+        long fees = 0;
         for (Payout p : latest.values()) {
             if (!RELEASED.contains(p.getStatus())) {
-                reserved += p.getAmount();
+                reserved += p.budgetAmount();
+                fees += p.getPlatformFee();
             }
             if (p.getStatus() == PayoutStatus.SUCCEEDED) {
                 paidOut += p.getAmount();
             }
         }
+        Payout refund = latestRefund(campaignId);
+        if (refund != null && !RELEASED.contains(refund.getStatus())) {
+            reserved += refund.budgetAmount();
+        }
 
         List<KocLine> lines = new ArrayList<>();
+        int owed = 0;
         for (InvitationInfo inv : accepted) {
             List<TaskInfo> tasks = tasksOf(inv, bearerToken);
             int done = (int) tasks.stream().filter(TaskInfo::done).count();
             long amount = payoutAmount(campaign.taskWeighted(), inv.offeredFee(), tasks);
+            long net = netAmount(amount);
             boolean hasAccount = accounts.find(inv.kocId()).isPresent();
             Payout payout = latest.get(inv.id().toString());
-            String reason = blockReason(campaign.taskWeighted(), tasks, amount, hasAccount, payout, paid,
-                    paid - reserved);
-            lines.add(new KocLine(inv.id(), inv.kocId(), inv.offeredFee(), amount, tasks.size(), done, hasAccount,
-                    payout, reason == null, reason));
+            String tasksBlocked = taskReason(campaign, tasks, amount);
+            String reason = blockReason(tasksBlocked, amount, hasAccount, payout, paid, paid - reserved);
+            if (tasksBlocked == null && (payout == null || RELEASED.contains(payout.getStatus()))) {
+                owed++; // KOC đủ điều kiện nhận tiền mà chưa được trả
+            }
+            lines.add(new KocLine(inv.id(), inv.kocId(), inv.offeredFee(), amount, amount - net, net, tasks.size(),
+                    done, hasAccount, payout, reason == null, reason));
         }
-        return new Summary(campaignId, campaign.budget(), paid, reserved, paidOut, openInvoice(invoices), lines);
+        long refundable = Math.max(0, paid - reserved);
+        boolean hasRefundAccount = businessAccounts.findByBusinessId(campaign.businessId()).isPresent();
+        String refundReason = refundBlockReason(campaign, lines, owed, refund, refundable, hasRefundAccount);
+        return new Summary(campaignId, campaign.budget(), paid, reserved, paidOut, fees, PLATFORM_FEE_PERCENT,
+                openInvoice(invoices), lines, refund, refundable, hasRefundAccount, refundReason);
     }
 
     @Override
@@ -141,40 +173,75 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
             throw new InvalidPaymentStateException("KOC chưa nhận lời mời");
         }
         List<TaskInfo> tasks = tasksOf(inv, bearerToken);
-        if (tasks.isEmpty() || tasks.stream().anyMatch(t -> !t.done())) {
-            throw new InvalidPaymentStateException("KOC chưa hoàn thành hết nhiệm vụ trong chiến dịch");
-        }
-        requireScored(weighted, tasks, payoutAmount(weighted, inv.offeredFee(), tasks));
+        requireTasksReady(campaign, tasks, payoutAmount(weighted, inv.offeredFee(), tasks));
         KocPayoutAccountPort.PayoutAccount account = accounts.find(inv.kocId())
                 .orElseThrow(() -> new InvalidPaymentStateException("KOC chưa khai báo tài khoản nhận tiền"));
         List<String> campaignSources = ids(all);
 
-        if (weighted) {
-            // Kiểm tiền trước khi chốt điểm: không khoá điểm khi chắc chắn chưa chi được.
-            long paid = paidAmount(paymentRepository.findByReference(INVOICE_REFERENCE, campaignId));
-            requireFunds(paid, reserved(campaignSources), payoutAmount(true, inv.offeredFee(), tasks));
-            campaigns.finalizeScores(inv.workspaceId(), bearerToken);
-            tasks = tasksOf(inv, bearerToken); // đọc lại bản đã chốt
-            requireScored(true, tasks, payoutAmount(true, inv.offeredFee(), tasks));
-        }
+        // Kiểm tiền trước khi chốt: không khoá tỷ lệ / điểm khi chắc chắn chưa chi được.
+        long paidBefore = paidAmount(paymentRepository.findByReference(INVOICE_REFERENCE, campaignId));
+        requireFunds(paidBefore, reserved(campaignId, campaignSources),
+                payoutAmount(weighted, inv.offeredFee(), tasks));
+        campaigns.finalizeScores(inv.workspaceId(), bearerToken);
+        tasks = tasksOf(inv, bearerToken); // đọc lại bản đã chốt
+        requireTasksReady(campaign, tasks, payoutAmount(weighted, inv.offeredFee(), tasks));
+        // Kinh phí trừ đủ khoản gốc; KOC nhận phần sau phí nền tảng.
         long amount = payoutAmount(weighted, inv.offeredFee(), tasks);
-        CreatePayoutCommand command = new CreatePayoutCommand(amount, payoutDescription(invitationId),
+        long net = netAmount(amount);
+        CreatePayoutCommand command = new CreatePayoutCommand(net, payoutDescription(invitationId),
                 account.bankBin(), account.accountNumber(), List.of("koc_campaign_fee"), PAYOUT_SOURCE,
-                invitationId.toString(), inv.kocId());
+                invitationId.toString(), inv.kocId(), amount - net);
         return payouts.create(command, "business:" + actor.userId(), () -> {
             long paid = paidAmount(paymentRepository.lockPaidByReference(INVOICE_REFERENCE, campaignId));
-            requireFunds(paid, reserved(campaignSources), amount);
+            requireFunds(paid, reserved(campaignId, campaignSources), amount);
         });
     }
 
+    @Override
+    public Payout refund(UUID campaignId, Actor actor, String bearerToken) {
+        CampaignInfo campaign = requireOwnCampaign(campaignId, actor, bearerToken);
+        Summary summary = summarize(campaign, bearerToken);
+        if (summary.refundBlockReason() != null) {
+            throw new InvalidPaymentStateException(summary.refundBlockReason());
+        }
+        BusinessPayoutAccount account = businessAccounts.findByBusinessId(campaign.businessId())
+                .orElseThrow(() -> new InvalidPaymentStateException("Chưa khai báo tài khoản nhận hoàn tiền"));
+        long amount = summary.refundableAmount();
+        List<String> campaignSources = ids(campaigns.invitations(campaignId, bearerToken));
+        CreatePayoutCommand command = new CreatePayoutCommand(amount, refundDescription(campaign),
+                account.getBankBin(), account.getAccountNumber(), List.of("campaign_refund"), REFUND_SOURCE,
+                campaignId.toString(), null);
+        return payouts.create(command, "business:" + actor.userId(), () -> {
+            long paid = paidAmount(paymentRepository.lockPaidByReference(INVOICE_REFERENCE, campaignId));
+            if (reserved(campaignId, campaignSources) + amount != paid) {
+                throw new InvalidPaymentStateException("Số dư chiến dịch vừa thay đổi — tải lại rồi thử lại");
+            }
+        });
+    }
+
+    /** KOC thực nhận sau phí nền tảng, làm tròn xuống đồng (phần lẻ thuộc phí). */
+    static long netAmount(long amount) {
+        return Math.multiplyExact(amount, 100L - PLATFORM_FEE_PERCENT) / 100;
+    }
+
     /**
-     * Số tiền chi cho KOC. Giá cố định: {@code offeredFee}. Theo tỷ lệ task:
-     * {@code offeredFee × Σ(tỷ lệ % × điểm) / 1000} (100% × điểm 10 = đủ thù lao), làm tròn xuống đồng;
-     * task chưa có tỷ lệ / điểm tính 0.
+     * Số tiền trừ kinh phí cho KOC, làm tròn xuống đồng.
+     * <ul>
+     *   <li>Giá cố định: {@code offeredFee × Σ tỷ lệ % task DONE / 100} (task chưa xong 0%). Dữ liệu cũ chưa task nào
+     *       có tỷ lệ: đủ {@code offeredFee} khi xong hết, ngược lại 0.</li>
+     *   <li>Theo tỷ lệ task: {@code offeredFee × Σ(tỷ lệ % × điểm) / 1000} (100% × điểm 10 = đủ thù lao); task chưa
+     *       có tỷ lệ / điểm tính 0.</li>
+     * </ul>
      */
     static long payoutAmount(boolean taskWeighted, long offeredFee, List<TaskInfo> tasks) {
         if (!taskWeighted) {
-            return offeredFee;
+            if (legacyFixed(tasks)) {
+                return !tasks.isEmpty() && tasks.stream().allMatch(TaskInfo::done) ? offeredFee : 0;
+            }
+            BigDecimal done = tasks.stream().filter(TaskInfo::done).map(TaskInfo::weightPercent)
+                    .filter(Objects::nonNull).reduce(BigDecimal.ZERO, BigDecimal::add);
+            return BigDecimal.valueOf(offeredFee).multiply(done)
+                    .divide(BigDecimal.valueOf(100), 0, RoundingMode.DOWN).longValueExact();
         }
         BigDecimal earned = tasks.stream()
                 .filter(t -> t.weightPercent() != null && t.score() != null)
@@ -190,10 +257,44 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
         return inv.workspaceId() == null ? List.of() : campaigns.tasks(inv.workspaceId(), bearerToken);
     }
 
-    /** Tổng lệnh chi còn giữ tiền của campaign. */
-    private long reserved(List<String> campaignSources) {
-        return payouts.allBySource(PAYOUT_SOURCE, campaignSources).stream()
-                .filter(p -> !RELEASED.contains(p.getStatus())).mapToLong(Payout::getAmount).sum();
+    /** Tiền đã trừ khỏi số đã nạp: lệnh chi KOC còn giữ tiền (gồm phí) + lệnh hoàn tiền còn giữ tiền. */
+    private long reserved(UUID campaignId, List<String> campaignSources) {
+        long koc = campaignSources.isEmpty() ? 0 : payouts.allBySource(PAYOUT_SOURCE, campaignSources).stream()
+                .filter(p -> !RELEASED.contains(p.getStatus())).mapToLong(Payout::budgetAmount).sum();
+        long refund = payouts.allBySource(REFUND_SOURCE, List.of(campaignId.toString())).stream()
+                .filter(p -> !RELEASED.contains(p.getStatus())).mapToLong(Payout::budgetAmount).sum();
+        return koc + refund;
+    }
+
+    /** Lệnh hoàn tiền gần nhất, ưu tiên lệnh còn giữ tiền. */
+    private Payout latestRefund(UUID campaignId) {
+        List<Payout> all = payouts.allBySource(REFUND_SOURCE, List.of(campaignId.toString()));
+        return all.stream().filter(p -> !RELEASED.contains(p.getStatus())).findFirst()
+                .orElse(all.isEmpty() ? null : all.get(0));
+    }
+
+    private static String refundBlockReason(CampaignInfo campaign, List<KocLine> lines, int owed, Payout refund,
+                                            long refundable, boolean hasAccount) {
+        if (refund != null && !RELEASED.contains(refund.getStatus())) {
+            return refund.getStatus() == PayoutStatus.SUCCEEDED ? "Đã hoàn tiền" : "Đang hoàn tiền";
+        }
+        if (!ended(campaign)) {
+            return "Chỉ hoàn tiền dư khi chiến dịch đã kết thúc hoặc đã huỷ";
+        }
+        if (lines.stream().anyMatch(l -> l.payout() != null && !RELEASED.contains(l.payout().getStatus())
+                && l.payout().getStatus() != PayoutStatus.SUCCEEDED)) {
+            return "Còn khoản chi cho KOC đang chuyển";
+        }
+        if (owed > 0) {
+            return "Còn " + owed + " KOC đủ điều kiện nhận thù lao chưa được thanh toán";
+        }
+        if (refundable <= 0) {
+            return "Không còn tiền dư để hoàn";
+        }
+        if (!hasAccount) {
+            return "Chưa khai báo tài khoản nhận hoàn tiền";
+        }
+        return null;
     }
 
     private static void requireFunds(long paid, long reserved, long amount) {
@@ -204,27 +305,67 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
         }
     }
 
-    private static void requireScored(boolean weighted, List<TaskInfo> tasks, long amount) {
-        String reason = weighted ? scoringReason(tasks, amount) : null;
+    private static void requireTasksReady(CampaignInfo campaign, List<TaskInfo> tasks, long amount) {
+        String reason = taskReason(campaign, tasks, amount);
         if (reason != null) {
             throw new InvalidPaymentStateException(reason);
         }
     }
 
-    /** Mô hình task_weighted: lý do chưa chi được vì điểm / tỷ lệ; null khi đủ. */
-    private static String scoringReason(List<TaskInfo> tasks, long amount) {
-        long unscored = tasks.stream().filter(t -> t.score() == null).count();
-        if (unscored > 0) {
-            return "Còn " + unscored + " nhiệm vụ chưa chấm điểm";
+    /** Giá cố định, chưa task nào có tỷ lệ (tạo trước khi bắt buộc tỷ lệ). */
+    private static boolean legacyFixed(List<TaskInfo> tasks) {
+        return tasks.stream().allMatch(t -> t.weightPercent() == null);
+    }
+
+    private static boolean ended(CampaignInfo campaign) {
+        return "COMPLETED".equalsIgnoreCase(campaign.status()) || "CANCELLED".equalsIgnoreCase(campaign.status());
+    }
+
+    /** Lý do chưa chi được vì nhiệm vụ (hoàn thành / tỷ lệ / điểm); null khi nhiệm vụ đã sẵn sàng để chi. */
+    private static String taskReason(CampaignInfo campaign, List<TaskInfo> tasks, long amount) {
+        if (tasks.isEmpty()) {
+            return "KOC chưa có nhiệm vụ nào";
         }
+        long done = tasks.stream().filter(TaskInfo::done).count();
+        if (campaign.taskWeighted()) {
+            if (done < tasks.size()) {
+                return "KOC chưa hoàn thành hết nhiệm vụ (" + done + "/" + tasks.size() + ")";
+            }
+            long unscored = tasks.stream().filter(t -> t.score() == null).count();
+            if (unscored > 0) {
+                return "Còn " + unscored + " nhiệm vụ chưa chấm điểm";
+            }
+            String weights = weightReason(tasks);
+            if (weights != null) {
+                return weights;
+            }
+            return amount <= 0 ? "Điểm các nhiệm vụ đều bằng 0 — không có khoản chi" : null;
+        }
+        // Giá cố định: xong hết, hoặc chiến dịch đã kết thúc (task chưa xong tính 0%).
+        if (done < tasks.size() && !ended(campaign)) {
+            return "KOC chưa hoàn thành hết nhiệm vụ (" + done + "/" + tasks.size() + ")";
+        }
+        if (!legacyFixed(tasks)) {
+            String weights = weightReason(tasks);
+            if (weights != null) {
+                return weights;
+            }
+        }
+        if (amount <= 0) {
+            return legacyFixed(tasks)
+                    ? "KOC chưa hoàn thành hết nhiệm vụ (" + done + "/" + tasks.size() + ") — không có khoản chi"
+                    : "KOC không hoàn thành nhiệm vụ nào — không có khoản chi";
+        }
+        return null;
+    }
+
+    /** Mọi task có tỷ lệ và tổng đúng 100%; null khi đủ. */
+    private static String weightReason(List<TaskInfo> tasks) {
         BigDecimal total = tasks.stream().map(TaskInfo::weightPercent).filter(Objects::nonNull)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         if (tasks.stream().anyMatch(t -> t.weightPercent() == null) || total.compareTo(BigDecimal.valueOf(100)) != 0) {
             return "Tổng tỷ lệ các nhiệm vụ phải đúng 100% (hiện tại " + total.stripTrailingZeros().toPlainString()
                     + "%)";
-        }
-        if (amount <= 0) {
-            return "Điểm các nhiệm vụ đều bằng 0 — không có khoản chi";
         }
         return null;
     }
@@ -269,23 +410,13 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
                 .findFirst().orElse(null);
     }
 
-    private static String blockReason(boolean weighted, List<TaskInfo> tasks, long amount, boolean hasAccount,
-                                      Payout payout, long paid, long available) {
+    private static String blockReason(String taskReason, long amount, boolean hasAccount, Payout payout, long paid,
+                                      long available) {
         if (payout != null && !RELEASED.contains(payout.getStatus())) {
             return payout.getStatus() == PayoutStatus.SUCCEEDED ? "Đã thanh toán" : "Đang chuyển tiền";
         }
-        if (tasks.isEmpty()) {
-            return "KOC chưa có nhiệm vụ nào";
-        }
-        long done = tasks.stream().filter(TaskInfo::done).count();
-        if (done < tasks.size()) {
-            return "KOC chưa hoàn thành hết nhiệm vụ (" + done + "/" + tasks.size() + ")";
-        }
-        if (weighted) {
-            String reason = scoringReason(tasks, amount);
-            if (reason != null) {
-                return reason;
-            }
+        if (taskReason != null) {
+            return taskReason;
         }
         if (!hasAccount) {
             return "KOC chưa khai báo tài khoản nhận tiền";
@@ -307,6 +438,17 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
             code = campaign.id().toString().replace("-", "").substring(0, 8).toUpperCase();
         }
         String text = "KOCSYNC " + code;
+        return text.length() > 25 ? text.substring(0, 25) : text;
+    }
+
+    /** PayOS: tối đa 25 ký tự không dấu. */
+    private static String refundDescription(CampaignInfo campaign) {
+        String code = Optional.ofNullable(campaign.code()).orElse("")
+                .replaceAll("[^A-Za-z0-9]", "").toUpperCase();
+        if (code.isEmpty()) {
+            code = campaign.id().toString().replace("-", "").substring(0, 8).toUpperCase();
+        }
+        String text = "KOCSYNC HOAN " + code;
         return text.length() > 25 ? text.substring(0, 25) : text;
     }
 

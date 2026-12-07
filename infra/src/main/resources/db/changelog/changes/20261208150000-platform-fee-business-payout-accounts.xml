@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="20261208150000-add-column-payouts-platform_fee" author="PhamPhucThien">
+        <preConditions onFail="MARK_RAN">
+            <not><columnExists tableName="payouts" columnName="platform_fee"/></not>
+        </preConditions>
+        <comment>Phí nền tảng giữ lại khi chi cho KOC (10%): tiền trừ kinh phí chiến dịch = amount + platform_fee.</comment>
+
+        <sql>
+            ALTER TABLE payouts ADD COLUMN platform_fee bigint;
+        </sql>
+
+        <rollback>
+            <sql>ALTER TABLE payouts DROP COLUMN platform_fee;</sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="20261208150100-create-table-business_payout_accounts" author="PhamPhucThien">
+        <preConditions onFail="MARK_RAN">
+            <not><tableExists tableName="business_payout_accounts"/></not>
+        </preConditions>
+        <comment>Tài khoản ngân hàng doanh nghiệp nhận lại tiền dư khi chiến dịch kết thúc.</comment>
+
+        <sql>
+            CREATE TABLE business_payout_accounts (
+                id                  uuid,
+                business_id         uuid,
+                bank_bin            varchar(6),
+                account_number      varchar(64),
+                account_holder_name varchar(100),
+                created_at          timestamptz,
+                created_by          varchar(255),
+                updated_at          timestamptz,
+                updated_by          varchar(255)
+            );
+            CREATE INDEX idx_business_payout_accounts_id ON business_payout_accounts (id);
+            CREATE INDEX idx_business_payout_accounts_business_id ON business_payout_accounts (business_id);
+        </sql>
+
+        <rollback>
+            <sql>DROP TABLE business_payout_accounts;</sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

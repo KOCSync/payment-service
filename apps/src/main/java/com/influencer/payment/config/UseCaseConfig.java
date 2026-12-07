@@ -44,13 +44,21 @@ public class UseCaseConfig {
     com.influencer.payment.core.application.service.CampaignSettlementService campaignSettlementService(
             com.influencer.payment.core.application.port.out.CampaignGatewayPort campaigns,
             com.influencer.payment.core.application.port.out.KocPayoutAccountPort accounts,
+            com.influencer.payment.core.application.port.out.BusinessPayoutAccountRepositoryPort businessAccounts,
             PaymentRepositoryPort paymentRepository,
             PaymentService paymentService,
             com.influencer.payment.core.application.service.PayoutService payoutService,
             Clock clock,
             @Value("${app.campaign-invoice.return-url}") String returnUrlTemplate) {
         return new com.influencer.payment.core.application.service.CampaignSettlementService(campaigns, accounts,
-                paymentRepository, paymentService, payoutService, clock, returnUrlTemplate);
+                businessAccounts, paymentRepository, paymentService, payoutService, clock, returnUrlTemplate);
+    }
+
+    @Bean
+    com.influencer.payment.core.application.service.BusinessPayoutAccountService businessPayoutAccountService(
+            com.influencer.payment.core.application.port.out.BusinessPayoutAccountRepositoryPort repository,
+            Clock clock) {
+        return new com.influencer.payment.core.application.service.BusinessPayoutAccountService(repository, clock);
     }
 
     @Bean

@@ -83,7 +83,7 @@ public class PayoutService implements PayoutUseCase {
         requireConfigured();
         validate(c);
         Instant now = clock.instant();
-        Payout payout = Payout.newPending(c.amount(), c.description().strip(), c.toBin(), c.toAccountNumber(),
+        Payout payout = Payout.newPending(c.amount(), c.platformFee(), c.description().strip(), c.toBin(), c.toAccountNumber(),
                 c.category(), c.sourceType(), c.sourceId(), c.recipientKocId(), requestedBy, now);
         tx.inTransaction(() -> {
             if (c.sourceType() != null && repository.existsActiveBySource(c.sourceType(), c.sourceId())) {

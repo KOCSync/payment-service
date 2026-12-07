@@ -52,30 +52,50 @@ public class CampaignSettlementController {
                 jwt.getTokenValue()));
     }
 
-    public record KocPayoutResponse(UUID id, long amount, String status, String errorMessage, Instant createdAt,
-                                    Instant completedAt) {
+    /** Chiến dịch kết thúc / huỷ: chuyển phần dư về tài khoản nhận hoàn tiền của doanh nghiệp. */
+    @PostMapping("/refund")
+    @ResponseStatus(HttpStatus.CREATED)
+    public KocPayoutResponse refund(@PathVariable UUID campaignId, @AuthenticationPrincipal Jwt jwt) {
+        return KocPayoutResponse.of(useCase.refund(campaignId, CurrentActor.from(jwt), jwt.getTokenValue()));
+    }
+
+    /**
+     * {@code amount}: số thực chuyển (KOC nhận sau phí / doanh nghiệp nhận lại); {@code platformFee}: phần nền tảng
+     * giữ lại — kinh phí trừ {@code amount + platformFee}.
+     */
+    public record KocPayoutResponse(UUID id, long amount, long platformFee, String status, String errorMessage,
+                                    Instant createdAt, Instant completedAt) {
         static KocPayoutResponse of(Payout p) {
-            return p == null ? null : new KocPayoutResponse(p.getId(), p.getAmount(), p.getStatus().name(),
-                    p.getErrorMessage(), p.getCreatedAt(), p.getCompletedAt());
+            return p == null ? null : new KocPayoutResponse(p.getId(), p.getAmount(), p.getPlatformFee(),
+                    p.getStatus().name(), p.getErrorMessage(), p.getCreatedAt(), p.getCompletedAt());
         }
     }
 
-    /** {@code amount}: số tiền sẽ chi cho KOC (theo task: offeredFee × Σ(% × điểm / 10)). */
-    public record KocLineResponse(UUID invitationId, UUID kocId, long offeredFee, long amount, int taskTotal,
-                                  int taskDone, boolean hasPayoutAccount, KocPayoutResponse payout, boolean payable,
-                                  String blockReason) {
+    /**
+     * {@code amount}: số trừ vào kinh phí (theo task: offeredFee × Σ(% × điểm / 10)); {@code netAmount}: KOC thực
+     * nhận sau phí nền tảng {@code platformFee}.
+     */
+    public record KocLineResponse(UUID invitationId, UUID kocId, long offeredFee, long amount, long platformFee,
+                                  long netAmount, int taskTotal, int taskDone, boolean hasPayoutAccount,
+                                  KocPayoutResponse payout, boolean payable, String blockReason) {
         static KocLineResponse of(CampaignSettlementUseCase.KocLine l) {
-            return new KocLineResponse(l.invitationId(), l.kocId(), l.offeredFee(), l.amount(), l.taskTotal(),
-                    l.taskDone(), l.hasPayoutAccount(), KocPayoutResponse.of(l.payout()), l.payable(), l.blockReason());
+            return new KocLineResponse(l.invitationId(), l.kocId(), l.offeredFee(), l.amount(), l.platformFee(),
+                    l.netAmount(), l.taskTotal(), l.taskDone(), l.hasPayoutAccount(), KocPayoutResponse.of(l.payout()),
+                    l.payable(), l.blockReason());
         }
     }
 
+    @SuppressWarnings("java:S107")
     public record SummaryResponse(UUID campaignId, Long budget, long paidAmount, long reservedAmount,
-                                  long paidOutAmount, PaymentResponse openInvoice, List<KocLineResponse> kocs) {
+                                  long paidOutAmount, long platformFeeAmount, int platformFeePercent,
+                                  PaymentResponse openInvoice, List<KocLineResponse> kocs, KocPayoutResponse refund,
+                                  long refundableAmount, boolean hasRefundAccount, String refundBlockReason) {
         static SummaryResponse of(CampaignSettlementUseCase.Summary s) {
             return new SummaryResponse(s.campaignId(), s.budget(), s.paidAmount(), s.reservedAmount(),
-                    s.paidOutAmount(), s.openInvoice() == null ? null : PaymentResponse.of(s.openInvoice()),
-                    s.kocs().stream().map(KocLineResponse::of).toList());
+                    s.paidOutAmount(), s.platformFeeAmount(), s.platformFeePercent(),
+                    s.openInvoice() == null ? null : PaymentResponse.of(s.openInvoice()),
+                    s.kocs().stream().map(KocLineResponse::of).toList(), KocPayoutResponse.of(s.refund()),
+                    s.refundableAmount(), s.hasRefundAccount(), s.refundBlockReason());
         }
     }
 }

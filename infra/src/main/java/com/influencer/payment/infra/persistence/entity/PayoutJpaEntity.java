@@ -29,6 +29,10 @@ public class PayoutJpaEntity {
     @Column(name = "amount")
     private Long amount;
 
+    /** Phí nền tảng giữ lại; tiền trừ vào nguồn = amount + platform_fee. */
+    @Column(name = "platform_fee")
+    private Long platformFee;
+
     @Column(name = "description", length = 64)
     private String description;
 
@@ -107,6 +111,7 @@ public class PayoutJpaEntity {
         e.id = p.getId();
         e.referenceId = p.getReferenceId();
         e.amount = p.getAmount();
+        e.platformFee = p.getPlatformFee();
         e.description = p.getDescription();
         e.toBin = p.getToBin();
         e.toAccountNumber = p.getToAccountNumber();
@@ -138,7 +143,8 @@ public class PayoutJpaEntity {
         return Payout.restore(id, referenceId, amount == null ? 0 : amount, description, toBin, toAccountNumber, cat,
                 sourceType, sourceId, recipientKocId, createdBy, createdAt, status, payosPayoutId, payosApprovalState,
                 payosTransactionState, toAccountName, bankReference, errorCode, errorMessage,
-                submitAttempts == null ? 0 : submitAttempts, lastAttemptAt, lastSyncedAt, completedAt, updatedAt);
+                submitAttempts == null ? 0 : submitAttempts, lastAttemptAt, lastSyncedAt, completedAt, updatedAt)
+                .withPlatformFee(platformFee == null ? 0 : platformFee);
     }
 
     private static String cut(String v, int max) {
