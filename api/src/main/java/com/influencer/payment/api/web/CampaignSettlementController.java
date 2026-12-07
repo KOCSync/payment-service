@@ -60,12 +60,13 @@ public class CampaignSettlementController {
         }
     }
 
-    public record KocLineResponse(UUID invitationId, UUID kocId, long offeredFee, int taskTotal, int taskDone,
-                                  boolean hasPayoutAccount, KocPayoutResponse payout, boolean payable,
+    /** {@code amount}: số tiền sẽ chi cho KOC (theo task: offeredFee × Σ(% × điểm / 10)). */
+    public record KocLineResponse(UUID invitationId, UUID kocId, long offeredFee, long amount, int taskTotal,
+                                  int taskDone, boolean hasPayoutAccount, KocPayoutResponse payout, boolean payable,
                                   String blockReason) {
         static KocLineResponse of(CampaignSettlementUseCase.KocLine l) {
-            return new KocLineResponse(l.invitationId(), l.kocId(), l.offeredFee(), l.taskTotal(), l.taskDone(),
-                    l.hasPayoutAccount(), KocPayoutResponse.of(l.payout()), l.payable(), l.blockReason());
+            return new KocLineResponse(l.invitationId(), l.kocId(), l.offeredFee(), l.amount(), l.taskTotal(),
+                    l.taskDone(), l.hasPayoutAccount(), KocPayoutResponse.of(l.payout()), l.payable(), l.blockReason());
         }
     }
 

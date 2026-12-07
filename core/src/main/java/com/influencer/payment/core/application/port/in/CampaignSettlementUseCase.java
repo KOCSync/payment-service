@@ -7,8 +7,8 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Business trả tiền một campaign (invoice PayOS vào tài khoản chung của platform), rồi chi cho từng KOC
- * đúng thù lao đã thoả thuận trên lời mời khi KOC đó xong hết task của mình trong campaign.
+ * Business trả tiền một campaign (invoice PayOS vào tài khoản chung của platform), rồi chi cho từng KOC khi KOC đó
+ * xong hết task của mình trong campaign: đủ thù lao trên lời mời (giá cố định), hoặc theo tỷ lệ % và điểm từng task.
  * {@code bearerToken} là JWT của business, chuyển tiếp sang campaign-service để kiểm quyền.
  */
 public interface CampaignSettlementUseCase {
@@ -35,10 +35,11 @@ public interface CampaignSettlementUseCase {
     }
 
     /**
+     * @param amount      số tiền sẽ chi: = offeredFee (giá cố định) hoặc offeredFee × Σ(% × điểm / 10) (theo task)
      * @param blockReason null khi bấm thanh toán được
      * @param payout      lệnh chi gần nhất của lời mời (null nếu chưa có)
      */
-    record KocLine(UUID invitationId, UUID kocId, long offeredFee, int taskTotal, int taskDone,
+    record KocLine(UUID invitationId, UUID kocId, long offeredFee, long amount, int taskTotal, int taskDone,
                    boolean hasPayoutAccount, Payout payout, boolean payable, String blockReason) {
     }
 }
