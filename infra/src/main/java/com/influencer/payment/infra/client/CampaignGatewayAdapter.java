@@ -1,6 +1,7 @@
 package com.influencer.payment.infra.client;
 
 import com.influencer.payment.core.application.port.out.CampaignGatewayPort;
+import com.influencer.payment.core.domain.exception.InvalidPaymentStateException;
 import com.influencer.payment.core.domain.exception.OperationNotPermittedException;
 import com.influencer.payment.core.domain.exception.UpstreamUnavailableException;
 import org.springframework.beans.factory.annotation.Value;
@@ -40,7 +41,8 @@ public class CampaignGatewayAdapter implements CampaignGatewayPort {
             throw new UpstreamUnavailableException("campaign-service trả dữ liệu không hợp lệ", null);
         }
         Long budget = body.budget() == null ? null : body.budget().longValue();
-        return new CampaignInfo(body.id(), body.businessId(), body.code(), body.name(), body.status(), budget);
+        return new CampaignInfo(body.id(), body.businessId(), body.code(), body.name(), body.status(), budget,
+                body.paymentModel());
     }
 
     @Override
@@ -55,34 +57,55 @@ public class CampaignGatewayAdapter implements CampaignGatewayPort {
     }
 
     @Override
-    public List<String> taskStatuses(UUID workspaceId, String bearerToken) {
+    public List<TaskInfo> tasks(UUID workspaceId, String bearerToken) {
         List<TaskBody> body = call(() -> client.get().uri("/api/v1/workspaces/{id}/tasks", workspaceId)
                 .headers(h -> h.setBearerAuth(bearerToken)).retrieve()
                 .body(new ParameterizedTypeReference<List<TaskBody>>() { }));
         return body == null ? List.of() : body.stream().filter(Objects::nonNull)
-                .map(t -> t.status() == null ? "" : t.status()).toList();
+                .map(t -> new TaskInfo(t.status() == null ? "" : t.status(), t.weightPercent(), t.score()))
+                .toList();
+    }
+
+    @Override
+    public void finalizeScores(UUID workspaceId, String bearerToken) {
+        try {
+            client.post().uri("/api/v1/workspaces/{id}/scores/finalize", workspaceId)
+                    .headers(h -> h.setBearerAuth(bearerToken)).retrieve().toBodilessEntity();
+        } catch (RestClientResponseException ex) {
+            if (ex.getStatusCode().value() == 422) {
+                // Điểm / tỷ lệ vừa bị đổi giữa lúc kiểm và lúc chốt.
+                throw new InvalidPaymentStateException("Chưa chốt được điểm nhiệm vụ của KOC — tải lại và kiểm tra");
+            }
+            throw translate(ex);
+        } catch (RestClientException ex) {
+            throw translate(ex);
+        }
     }
 
     private static <T> T call(Supplier<T> request) {
         try {
             return request.get();
-        } catch (RestClientResponseException ex) {
-            if (ex.getStatusCode().is4xxClientError() && ex.getStatusCode().value() != 429) {
-                throw new OperationNotPermittedException("Không có quyền truy cập chiến dịch");
-            }
-            throw new UpstreamUnavailableException("campaign-service tạm thời không phản hồi", ex);
         } catch (RestClientException ex) {
-            throw new UpstreamUnavailableException("campaign-service tạm thời không phản hồi", ex);
+            throw translate(ex);
         }
     }
 
-    private record CampaignBody(UUID id, String code, UUID businessId, String name, String status, BigDecimal budget) {
+    private static RuntimeException translate(RestClientException ex) {
+        if (ex instanceof RestClientResponseException response && response.getStatusCode().is4xxClientError()
+                && response.getStatusCode().value() != 429) {
+            return new OperationNotPermittedException("Không có quyền truy cập chiến dịch");
+        }
+        return new UpstreamUnavailableException("campaign-service tạm thời không phản hồi", ex);
+    }
+
+    private record CampaignBody(UUID id, String code, UUID businessId, String name, String status, BigDecimal budget,
+                                String paymentModel) {
     }
 
     private record InvitationBody(UUID id, UUID campaignId, UUID kocId, String status, long offeredFee,
                                   UUID workspaceId) {
     }
 
-    private record TaskBody(UUID id, String status) {
+    private record TaskBody(UUID id, String status, BigDecimal weightPercent, Integer score) {
     }
 }

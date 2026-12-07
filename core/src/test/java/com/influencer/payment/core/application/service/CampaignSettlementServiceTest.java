@@ -57,7 +57,8 @@ class CampaignSettlementServiceTest {
         UUID ws = UUID.randomUUID();
         var inv = new CampaignGatewayPort.InvitationInfo(UUID.randomUUID(), UUID.randomUUID(), "ACCEPTED", fee, ws);
         campaigns.invitations.add(inv);
-        campaigns.tasks.put(ws, List.of(taskStatuses));
+        campaigns.tasks.put(ws, java.util.Arrays.stream(taskStatuses)
+                .map(st -> new CampaignGatewayPort.TaskInfo(st, null, null)).toList());
         accounts.put(inv.kocId(), new KocPayoutAccountPort.PayoutAccount("970415", "0123456789", "TRAN HA LINH"));
         return inv;
     }
@@ -173,16 +174,79 @@ class CampaignSettlementServiceTest {
                 .hasMessageContaining("chưa nhận lời mời");
     }
 
+    private CampaignGatewayPort.InvitationInfo weighted(long fee, CampaignGatewayPort.TaskInfo... tasks) {
+        campaigns.paymentModel = "TASK_WEIGHTED";
+        var inv = accepted(fee);
+        campaigns.tasks.put(inv.workspaceId(), List.of(tasks));
+        return inv;
+    }
+
+    private static CampaignGatewayPort.TaskInfo task(String weight, Integer score) {
+        return new CampaignGatewayPort.TaskInfo("DONE", weight == null ? null : new java.math.BigDecimal(weight), score);
+    }
+
+    @Test
+    void taskWeightedPaysFeeTimesWeightTimesScoreAndFinalizesFirst() {
+        paid(100_000);
+        // 60% × 10/10 + 40% × 5/10 = 80% của 50.000
+        var inv = weighted(50_000, task("60", 10), task("40", 5));
+        assertThat(service.summary(campaignId, business, TOKEN).kocs()).singleElement().satisfies(l -> {
+            assertThat(l.amount()).isEqualTo(40_000);
+            assertThat(l.payable()).isTrue();
+        });
+        Payout p = service.payKoc(campaignId, inv.id(), business, TOKEN);
+        assertThat(p.getAmount()).isEqualTo(40_000);
+        assertThat(campaigns.finalized).containsExactly(inv.workspaceId());
+        assertThat(service.summary(campaignId, business, TOKEN).reservedAmount()).isEqualTo(40_000);
+    }
+
+    @Test
+    void taskWeightedRoundsDownToWholeDong() {
+        assertThat(CampaignSettlementService.payoutAmount(true, 100_001,
+                List.of(task("33.33", 7), task("66.67", 9)))).isEqualTo(83_334);
+        assertThat(CampaignSettlementService.payoutAmount(false, 100_001, List.of(task("50", 1))))
+                .isEqualTo(100_001);
+    }
+
+    @Test
+    void taskWeightedBlocksUntilScoredAndWeightsTotal100() {
+        paid(100_000);
+        var unscored = weighted(10_000, task("50", 8), task("50", null));
+        var partial = weighted(10_000, task("60", 8), task("30", 8));
+        var zero = weighted(10_000, task("100", 0));
+        Map<UUID, String> reasons = new HashMap<>();
+        service.summary(campaignId, business, TOKEN).kocs().forEach(l -> reasons.put(l.invitationId(), l.blockReason()));
+        assertThat(reasons.get(unscored.id())).isEqualTo("Còn 1 nhiệm vụ chưa chấm điểm");
+        assertThat(reasons.get(partial.id())).contains("đúng 100%").contains("90%");
+        assertThat(reasons.get(zero.id())).contains("bằng 0");
+        assertThatThrownBy(() -> service.payKoc(campaignId, unscored.id(), business, TOKEN))
+                .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("chưa chấm điểm");
+        assertThatThrownBy(() -> service.payKoc(campaignId, partial.id(), business, TOKEN))
+                .hasMessageContaining("100%");
+        assertThat(campaigns.finalized).isEmpty();
+        assertThat(payouts.created).isEmpty();
+    }
+
+    @Test
+    void taskWeightedDoesNotFinalizeWhenCampaignIsNotFunded() {
+        var inv = weighted(50_000, task("100", 10));
+        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+                .hasMessageContaining("chưa được thanh toán");
+        assertThat(campaigns.finalized).isEmpty();
+    }
+
     // ------------------------------------------------------------------ fakes
 
     private final class FakeCampaigns implements CampaignGatewayPort {
         final List<InvitationInfo> invitations = new ArrayList<>();
-        final Map<UUID, List<String>> tasks = new HashMap<>();
+        final Map<UUID, List<CampaignGatewayPort.TaskInfo>> tasks = new HashMap<>();
+        final List<UUID> finalized = new ArrayList<>();
+        String paymentModel = "FIXED";
 
         @Override
         public CampaignInfo campaign(UUID id, String bearerToken) {
             assertThat(bearerToken).isEqualTo(TOKEN);
-            return new CampaignInfo(id, businessId, "CMP-0001", "Kem chong nang", "ACTIVE", 100_000L);
+            return new CampaignInfo(id, businessId, "CMP-0001", "Kem chong nang", "ACTIVE", 100_000L, paymentModel);
         }
 
         @Override
@@ -191,8 +255,14 @@ class CampaignSettlementServiceTest {
         }
 
         @Override
-        public List<String> taskStatuses(UUID workspaceId, String bearerToken) {
+        public List<CampaignGatewayPort.TaskInfo> tasks(UUID workspaceId, String bearerToken) {
             return tasks.getOrDefault(workspaceId, List.of());
+        }
+
+        @Override
+        public void finalizeScores(UUID workspaceId, String bearerToken) {
+            assertThat(bearerToken).isEqualTo(TOKEN);
+            finalized.add(workspaceId);
         }
     }
 
