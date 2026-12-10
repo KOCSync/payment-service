@@ -3,6 +3,9 @@ package com.influencer.payment;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.influencer.payment.api.web.ViewCompensationController;
+import com.influencer.payment.core.application.port.out.ViewCompensationLedger;
+import com.influencer.payment.core.application.service.ViewCompensationService;
 import com.influencer.payment.core.domain.util.PayosSignature;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
@@ -10,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ApplicationContext;
 import org.springframework.http.MediaType;
 import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors;
 import org.springframework.test.context.ActiveProfiles;
@@ -50,6 +54,9 @@ class PaymentFlowIntegrationTest {
     @Autowired
     private MockMvc mvc;
 
+    @Autowired
+    private ApplicationContext context;
+
     private final UUID businessUser = UUID.randomUUID();
 
     @DynamicPropertySource
@@ -60,6 +67,13 @@ class PaymentFlowIntegrationTest {
     @AfterAll
     static void stop() {
         payos.stop(0);
+    }
+
+    @Test
+    void simulationEndpointsAndLedgerAreDisabledByDefault() {
+        assertThat(context.getBeansOfType(ViewCompensationController.class)).isEmpty();
+        assertThat(context.getBeansOfType(ViewCompensationService.class)).isEmpty();
+        assertThat(context.getBeansOfType(ViewCompensationLedger.class)).isEmpty();
     }
 
     @Test

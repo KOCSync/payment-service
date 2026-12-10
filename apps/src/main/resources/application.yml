@@ -29,6 +29,10 @@ spring:
     change-log: classpath:db/changelog/db.changelog-master.xml
 
 app:
+  view-compensation:
+    enabled: ${VIEW_COMPENSATION_ENABLED:false}
+    policy:
+      min-samples: 5
   security:
     jwk-set-uri: ${JWK_SET_URI:http://localhost:8081/.well-known/jwks.json}
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173}

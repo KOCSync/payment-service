@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                                       https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="20261210100000-create-view-compensation-simulation" author="payment">
+        <createTable tableName="view_compensation_policies">
+            <column name="version" type="varchar(128)">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="parameters" type="text">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <createTable tableName="view_compensation_ledger">
+            <column name="task_id" type="uuid">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="policy_version" type="varchar(128)">
+                <constraints nullable="false" foreignKeyName="fk_view_compensation_policy"
+                             references="view_compensation_policies(version)"/>
+            </column>
+            <column name="state" type="text">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <rollback>
+            <dropTable tableName="view_compensation_ledger"/>
+            <dropTable tableName="view_compensation_policies"/>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

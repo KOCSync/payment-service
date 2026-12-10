@@ -81,6 +81,24 @@ Xem `.env.example`. Kênh chi tuỳ chọn (`PAYOS_PAYOUT_*` trống = tắt). B
 
 **Đăng ký webhook:** my.payos.vn → Kênh thanh toán → Webhook → điền `https://api-ko-sync.io.vn/payment/api/v1/payments/webhook/payos`. Khi lưu, PayOS gửi 1 webhook test (orderCode lạ); service trả 200 và ghi log `WEBHOOK_UNKNOWN_ORDER`.
 
+## Mô phỏng thù lao theo lượt xem
+
+Luồng mô phỏng tắt mặc định. Để chạy local, đặt `VIEW_COMPENSATION_ENABLED=true` và `LIQUIBASE_ENABLED=true` trên cơ sở dữ liệu Payment dành cho kiểm thử. Migration tạo hai bảng `view_compensation_policies` và `view_compensation_ledger`. Mỗi nhiệm vụ có một bản ghi giữ, chi và quyết toán mô phỏng.
+
+Trong cấu hình local, đặt `app.view-compensation.policy.version` và `app.view-compensation.policy.approved=true` khi đã có đủ tham số được duyệt. `min-samples` mặc định là 5. Các tham số còn chờ duyệt gồm `floor-percent`, `ceiling-percent`, `fee-percent`, `history-window`, `max-posts`, `cutoff-age` và `snapshot-tolerance`. Nhập tỷ lệ theo phần trăm và khoảng thời gian theo cú pháp Spring Boot (ví dụ `2h`). Dùng mã phiên bản mới mỗi khi thay đổi tham số. Thỏa thuận đã khóa tiếp tục dùng cấu hình đã lưu.
+
+Các yêu cầu nội bộ dùng header `X-Internal-Secret` với `PAYMENT_INTERNAL_SECRET`. Khi chạy thử, bên gọi cung cấp thỏa thuận đã chốt, lịch sử bài đăng và snapshot từ nguồn tin cậy. Bên gọi xác nhận nhiệm vụ hoàn thành đúng yêu cầu trước khi gửi bài đã chốt tới `/complete`.
+
+| Phương thức và đường dẫn | Nội dung |
+| --- | --- |
+| `POST /api/v1/internal/view-compensation` | `agreement` có `taskId`, `kocId`, `platform`, `agreedFee` và `taskPercent`. `history` là danh sách các phần tử có `post`, `eligible` và `snapshots`. Có thể gửi lịch sử rỗng khi KOC chưa có bài tham chiếu. |
+| `POST /api/v1/internal/view-compensation/{taskId}/complete` | Bài đã chốt có `id`, `taskId`, `kocId`, `platform` và `publishedAt`. Đối tượng `post` trong lịch sử có cùng cấu trúc. |
+| `POST /api/v1/internal/view-compensation/{taskId}/close-views` | Gửi `flagged` và `snapshots` từ lúc bài đạt `cutoff-age`. Mỗi snapshot có `id`, `postId`, `views`, `observedAt` và `eligible`. Cờ chưa có kết luận chuyển khoản biến đổi sang chờ Moderator. |
+| `POST /api/v1/view-compensation/{taskId}/decision` | JWT vai trò Moderator và JSON có `valid` là kết luận. Khi `valid` bằng `false`, quyết toán theo khoản sàn đã ghi. |
+| `GET /api/v1/internal/view-compensation/{taskId}` | Xem trạng thái, cấu hình, mẫu trung vị, snapshot đã khóa và các khoản mô phỏng của nhiệm vụ. |
+
+Đơn giá mỗi 1.000 lượt xem được lưu dưới dạng phân số `unitRate.numerator / unitRate.denominator`. Phí ghi sổ bằng tiền gộp trừ tiền ròng đã làm tròn xuống. Ở đợt hai, các khoản ghi sổ là chênh lệch giữa tổng lũy kế và khoản đã ghi ở đợt đầu.
+
 ## Chạy local
 
 ```bash
