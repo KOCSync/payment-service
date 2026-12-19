@@ -1,6 +1,7 @@
 package com.influencer.payment.api.web;
 
 import com.influencer.payment.core.application.service.ViewCompensationService;
+import com.influencer.payment.core.application.service.ViewCompensationService.SettlementStat;
 import com.influencer.payment.core.domain.exception.OperationNotPermittedException;
 import com.influencer.payment.core.domain.model.ViewCompensation;
 import com.influencer.payment.core.domain.model.ViewCompensation.Agreement;
@@ -10,6 +11,7 @@ import com.influencer.payment.core.domain.model.ViewCompensation.Snapshot;
 import com.influencer.payment.core.domain.model.ViewCompensation.Status;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
@@ -55,6 +57,13 @@ public class ViewCompensationController {
                       @PathVariable UUID taskId) {
         authorize(callerSecret);
         return Result.of(service.get(taskId));
+    }
+
+    @PostMapping(INTERNAL + "/stats/by-task")
+    public List<SettlementStat> settledByTasks(@RequestHeader(name = SECRET_HEADER, required = false) String callerSecret,
+                                               @Valid @RequestBody StatsRequest request) {
+        authorize(callerSecret);
+        return service.settledByTasks(request.taskIds());
     }
 
     @PostMapping(INTERNAL + "/{taskId}/complete")
@@ -103,6 +112,8 @@ public class ViewCompensationController {
     }
 
     public record DecisionRequest(@NotNull Boolean valid) {}
+
+    public record StatsRequest(@NotNull @Size(max = 1000) List<@NotNull UUID> taskIds) {}
 
     public record Result(Status status, ViewCompensation simulation) {
         private static Result of(ViewCompensation simulation) {

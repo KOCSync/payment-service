@@ -8,9 +8,12 @@ import com.influencer.payment.core.domain.model.ViewCompensation.Agreement;
 import com.influencer.payment.core.domain.model.ViewCompensation.HistoricalPost;
 import com.influencer.payment.core.domain.model.ViewCompensation.Policy;
 import com.influencer.payment.core.domain.model.ViewCompensation.Post;
+import com.influencer.payment.core.domain.model.ViewCompensation.Review;
 import com.influencer.payment.core.domain.model.ViewCompensation.Snapshot;
 
+import java.math.BigDecimal;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -47,6 +50,16 @@ public class ViewCompensationService {
 
     public ViewCompensation get(UUID taskId) {
         return ledger.find(taskId).orElseThrow(NotFound::new);
+    }
+
+    public List<SettlementStat> settledByTasks(List<UUID> taskIds) {
+        if (taskIds.isEmpty()) {
+            return List.of();
+        }
+        return ledger.findByTasks(taskIds).stream()
+                .filter(simulation -> simulation.settlement() != null)
+                .map(SettlementStat::of)
+                .toList();
     }
 
     public ViewCompensation complete(UUID taskId, Post post) {
@@ -86,6 +99,15 @@ public class ViewCompensationService {
             throw new InvalidPaymentStateException("Task compensation agreement is already locked");
         }
         return simulation;
+    }
+
+    public record SettlementStat(UUID taskId, BigDecimal gross, Long views, Instant measuredAt) {
+        private static SettlementStat of(ViewCompensation simulation) {
+            var cutoff = simulation.review() == Review.INVALID ? null : simulation.cutoff();
+            return new SettlementStat(simulation.agreement().taskId(), simulation.settlement().total().gross(),
+                    cutoff == null ? null : cutoff.snapshot().views(),
+                    cutoff == null ? null : cutoff.snapshot().observedAt());
+        }
     }
 
     public static class NotFound extends RuntimeException {

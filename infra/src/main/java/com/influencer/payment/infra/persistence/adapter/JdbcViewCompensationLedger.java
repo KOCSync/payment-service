@@ -7,8 +7,11 @@ import com.influencer.payment.core.domain.model.ViewCompensation;
 import com.influencer.payment.core.domain.model.ViewCompensation.Policy;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -16,10 +19,12 @@ import java.util.UUID;
 @ConditionalOnProperty(prefix = "app.view-compensation", name = "enabled", havingValue = "true")
 public class JdbcViewCompensationLedger implements ViewCompensationLedger {
     private final JdbcTemplate jdbc;
+    private final NamedParameterJdbcTemplate namedJdbc;
     private final ObjectMapper json;
 
     public JdbcViewCompensationLedger(JdbcTemplate jdbc, ObjectMapper json) {
         this.jdbc = jdbc;
+        this.namedJdbc = new NamedParameterJdbcTemplate(jdbc);
         this.json = json;
     }
 
@@ -44,6 +49,14 @@ public class JdbcViewCompensationLedger implements ViewCompensationLedger {
     @Override
     public Optional<ViewCompensation> find(UUID taskId) {
         return query("SELECT state FROM view_compensation_ledger WHERE task_id = ?", taskId);
+    }
+
+    @Override
+    public List<ViewCompensation> findByTasks(List<UUID> taskIds) {
+        return namedJdbc.query(
+                "SELECT state FROM view_compensation_ledger WHERE task_id IN (:taskIds)",
+                Map.of("taskIds", taskIds),
+                (row, index) -> decode(row.getString(1), ViewCompensation.class));
     }
 
     @Override

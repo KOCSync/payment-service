@@ -1,5 +1,6 @@
 package com.influencer.payment;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.influencer.payment.core.application.port.out.TransactionRunner;
 import com.influencer.payment.core.application.port.out.ViewCompensationLedger;
@@ -34,6 +35,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -51,6 +53,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 
 @SpringBootTest(properties = {
         "spring.datasource.url=${SIMULATION_TEST_DB_URL:jdbc:h2:mem:view_compensation;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1}",
@@ -154,6 +157,46 @@ class ViewCompensationIntegrationTest {
                 Duration.ofDays(2), Duration.ofHours(2)), CLOCK);
         assertThatThrownBy(() -> reusedVersion.reserve(agreement(), List.of()))
                 .isInstanceOf(InvalidPaymentStateException.class);
+    }
+
+    @Test
+    void settlementStatsReturnGrossAndOnlyAcceptedCutoffViews() throws Exception {
+        Agreement fixed = agreement();
+        service.reserve(fixed, List.of());
+        service.complete(fixed.taskId(), confirmedPost(fixed));
+
+        Agreement rejected = agreement();
+        Post rejectedPost = confirmedPost(rejected);
+        service.reserve(rejected, history(rejected));
+        service.complete(rejected.taskId(), rejectedPost);
+        service.closeViews(rejected.taskId(), List.of(snapshot(rejectedPost, 75, DEADLINE)), true);
+
+        Agreement accepted = agreement();
+        Post acceptedPost = confirmedPost(accepted);
+        service.reserve(accepted, history(accepted));
+        service.complete(accepted.taskId(), acceptedPost);
+        service.closeViews(accepted.taskId(), List.of(snapshot(acceptedPost, 75, DEADLINE)), false);
+        var body = Map.of("taskIds", List.of(fixed.taskId(), rejected.taskId(), accepted.taskId(), UUID.randomUUID()));
+        String stats = INTERNAL + "/stats/by-task";
+
+        mvc.perform(post(stats).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(body)))
+                .andExpect(status().isForbidden());
+        mvc.perform(internalPost(stats, body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].taskId", containsInAnyOrder(fixed.taskId().toString(), accepted.taskId().toString())));
+
+        service.decide(rejected.taskId(), UUID.randomUUID(), false);
+        String response = mvc.perform(internalPost(stats, body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].gross", containsInAnyOrder(51, 77, 103)))
+                .andExpect(jsonPath("$[*].held").isEmpty())
+                .andExpect(jsonPath("$[*].settlement").isEmpty())
+                .andReturn().getResponse().getContentAsString();
+        var byTask = new HashMap<String, JsonNode>();
+        json.readTree(response).forEach(row -> byTask.put(row.path("taskId").asText(), row));
+        assertThat(byTask.get(accepted.taskId().toString()).path("views").longValue()).isEqualTo(75);
+        assertThat(byTask.get(rejected.taskId().toString()).path("views").isNull()).isTrue();
+        assertThat(byTask.get(fixed.taskId().toString()).path("views").isNull()).isTrue();
     }
 
     @Test
