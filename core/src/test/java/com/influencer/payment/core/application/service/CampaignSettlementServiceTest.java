@@ -262,8 +262,8 @@ class CampaignSettlementServiceTest {
                 .hasMessageContaining("hoàn thành hết");
         assertThat(campaigns.finalized).isEmpty();
 
-        // Chiến dịch huỷ: task OVERDUE tính 0% → 70% × 8/10 = 56% của 50.000.
-        campaigns.status = "CANCELLED";
+        // Chiến dịch kết thúc: task OVERDUE tính 0% → 70% × 8/10 = 56% của 50.000.
+        campaigns.status = "COMPLETED";
         assertThat(service.summary(campaignId, business, TOKEN).kocs()).singleElement().satisfies(l -> {
             assertThat(l.amount()).isEqualTo(28_000);
             assertThat(l.payable()).isTrue();
