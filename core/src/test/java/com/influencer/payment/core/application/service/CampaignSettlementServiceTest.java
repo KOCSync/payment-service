@@ -223,6 +223,29 @@ class CampaignSettlementServiceTest {
     }
 
     @Test
+    void taskWeightedPaysFromScoresAsFinalizedNotAsFirstRead() {
+        paid(100_000);
+        // Đọc lần đầu: điểm 10. Business chấm lại còn 5 ngay trước khi chốt → phải chi theo bản đã chốt.
+        var inv = weighted(50_000, task("100", 10));
+        campaigns.afterFinalize.put(inv.workspaceId(), List.of(task("100", 5)));
+        Payout p = service.payKoc(campaignId, inv.id(), business, TOKEN);
+        assertThat(p.getAmount()).isEqualTo(22_500); // 50% của 50.000 = 25.000, trừ phí 10%
+        assertThat(p.getPlatformFee()).isEqualTo(2_500);
+        assertThat(campaigns.finalized).containsExactly(inv.workspaceId());
+    }
+
+    @Test
+    void taskWeightedRefusesWhenFinalizedTasksAreNotReady() {
+        paid(100_000);
+        // Bản đã chốt có task chưa chấm điểm → không tạo lệnh chi dù lần đọc đầu đã đủ điều kiện.
+        var inv = weighted(50_000, task("100", 10));
+        campaigns.afterFinalize.put(inv.workspaceId(), List.of(task("100", null)));
+        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+                .hasMessageContaining("chưa chấm điểm");
+        assertThat(payouts.created).isEmpty();
+    }
+
+    @Test
     void taskWeightedRoundsDownToWholeDong() {
         assertThat(CampaignSettlementService.payoutAmount(true, 100_001,
                 List.of(task("33.33", 7), task("66.67", 9)))).isEqualTo(83_334);
@@ -385,6 +408,8 @@ class CampaignSettlementServiceTest {
         final List<InvitationInfo> invitations = new ArrayList<>();
         final Map<UUID, List<CampaignGatewayPort.TaskInfo>> tasks = new HashMap<>();
         final List<UUID> finalized = new ArrayList<>();
+        /** Bản task campaign-service trả về sau khi chốt (mô phỏng Business chấm lại điểm ngay trước lúc chốt). */
+        final Map<UUID, List<CampaignGatewayPort.TaskInfo>> afterFinalize = new HashMap<>();
         String paymentModel = "FIXED";
         String status = "ACTIVE";
 
@@ -408,6 +433,9 @@ class CampaignSettlementServiceTest {
         public void finalizeScores(UUID workspaceId, String bearerToken) {
             assertThat(bearerToken).isEqualTo(TOKEN);
             finalized.add(workspaceId);
+            if (afterFinalize.containsKey(workspaceId)) {
+                tasks.put(workspaceId, afterFinalize.get(workspaceId));
+            }
         }
     }
 
