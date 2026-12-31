@@ -42,8 +42,9 @@ import java.util.UUID;
  *   <li>Mỗi task có tỷ lệ % thù lao (tổng 100%). Mỗi lời mời chi một lần. Giá cố định: chi
  *       {@code offeredFee × Σ tỷ lệ task DONE} — bấm được khi KOC xong hết hoặc chiến dịch đã kết thúc / huỷ
  *       (task chưa xong tính 0%), không chấm điểm; dữ liệu cũ chưa có tỷ lệ thì xong hết = đủ thù lao.
- *       Theo tỷ lệ task: KOC xong hết task (ít nhất 1, tất cả DONE) → chi
- *       {@code offeredFee × Σ(tỷ lệ % × điểm / 10)} (làm tròn xuống đồng) — cần mọi task có điểm, tổng tỷ lệ
+ *       Theo tỷ lệ task: KOC xong hết task (ít nhất 1, tất cả DONE), hoặc chiến dịch đã kết thúc / huỷ (task chưa
+ *       xong tính 0%, vd. KOC bỏ dở / OVERDUE) → chi
+ *       {@code offeredFee × Σ(tỷ lệ % × điểm / 10)} (làm tròn xuống đồng) — cần mọi task DONE có điểm, tổng tỷ lệ
  *       = 100%, và điểm được chốt bên campaign-service ngay trước khi tạo lệnh chi.</li>
  *   <li>Phí nền tảng {@value CampaignSettlementUseCase#PLATFORM_FEE_PERCENT}%: KOC thực nhận 90% khoản trên, nhưng
  *       kinh phí chiến dịch vẫn trừ đủ 100% (lệnh chi lưu {@code amount} = thực nhận, {@code platformFee} = phần
@@ -244,7 +245,7 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
                     .divide(BigDecimal.valueOf(100), 0, RoundingMode.DOWN).longValueExact();
         }
         BigDecimal earned = tasks.stream()
-                .filter(t -> t.weightPercent() != null && t.score() != null)
+                .filter(t -> t.done() && t.weightPercent() != null && t.score() != null)
                 .map(t -> t.weightPercent().multiply(BigDecimal.valueOf(t.score())))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         return BigDecimal.valueOf(offeredFee).multiply(earned)
@@ -328,10 +329,11 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
         }
         long done = tasks.stream().filter(TaskInfo::done).count();
         if (campaign.taskWeighted()) {
-            if (done < tasks.size()) {
+            // Cần xong hết, trừ khi chiến dịch đã kết thúc / huỷ: khi đó task chưa xong (vd. OVERDUE) tính 0%.
+            if (done < tasks.size() && !ended(campaign)) {
                 return "KOC chưa hoàn thành hết nhiệm vụ (" + done + "/" + tasks.size() + ")";
             }
-            long unscored = tasks.stream().filter(t -> t.score() == null).count();
+            long unscored = tasks.stream().filter(t -> t.done() && t.score() == null).count();
             if (unscored > 0) {
                 return "Còn " + unscored + " nhiệm vụ chưa chấm điểm";
             }

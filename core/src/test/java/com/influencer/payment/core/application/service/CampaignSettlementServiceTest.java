@@ -251,6 +251,36 @@ class CampaignSettlementServiceTest {
     }
 
     @Test
+    void taskWeightedPaysDoneTasksOnlyAfterCampaignEndsWhenATaskIsOverdue() {
+        paid(100_000);
+        // 70% điểm 8 đã xong, 30% KOC bỏ dở (OVERDUE, chưa điểm)
+        var inv = weighted(50_000, task("70", 8), new CampaignGatewayPort.TaskInfo("OVERDUE",
+                new java.math.BigDecimal("30"), null));
+        assertThat(service.summary(campaignId, business, TOKEN).kocs()).singleElement()
+                .satisfies(l -> assertThat(l.blockReason()).contains("1/2"));
+        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+                .hasMessageContaining("hoàn thành hết");
+        assertThat(campaigns.finalized).isEmpty();
+
+        // Chiến dịch huỷ: task OVERDUE tính 0% → 70% × 8/10 = 56% của 50.000.
+        campaigns.status = "CANCELLED";
+        assertThat(service.summary(campaignId, business, TOKEN).kocs()).singleElement().satisfies(l -> {
+            assertThat(l.amount()).isEqualTo(28_000);
+            assertThat(l.payable()).isTrue();
+        });
+        Payout p = service.payKoc(campaignId, inv.id(), business, TOKEN);
+        assertThat(p.getAmount()).isEqualTo(25_200); // 28.000 − phí 10%
+        assertThat(campaigns.finalized).containsExactly(inv.workspaceId());
+    }
+
+    @Test
+    void taskWeightedNeverPaysScoreOfTaskThatIsNotDone() {
+        assertThat(CampaignSettlementService.payoutAmount(true, 100_000, List.of(task("50", 10),
+                new CampaignGatewayPort.TaskInfo("SUBMITTED", new java.math.BigDecimal("50"), 10))))
+                .isEqualTo(50_000);
+    }
+
+    @Test
     void taskWeightedDoesNotFinalizeWhenCampaignIsNotFunded() {
         var inv = weighted(50_000, task("100", 10));
         assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
