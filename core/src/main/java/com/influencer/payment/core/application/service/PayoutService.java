@@ -87,8 +87,8 @@ public class PayoutService implements PayoutUseCase {
                 c.category(), c.sourceType(), c.sourceId(), c.recipientKocId(), requestedBy, now);
         tx.inTransaction(() -> {
             if (c.sourceType() != null && repository.existsActiveBySource(c.sourceType(), c.sourceId())) {
-                throw new InvalidPaymentStateException(
-                        "Đã có lệnh chi cho " + c.sourceType() + " " + c.sourceId() + " (chưa thất bại / huỷ)");
+                throw new InvalidPaymentStateException("Đã có lệnh chi cho " + c.sourceType() + " " + c.sourceId()
+                        + " (chưa thất bại / huỷ / bị trả lại)");
             }
             if (guardInTx != null) {
                 guardInTx.run();

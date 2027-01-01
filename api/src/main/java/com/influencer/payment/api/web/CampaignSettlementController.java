@@ -77,11 +77,12 @@ public class CampaignSettlementController {
      */
     public record KocLineResponse(UUID invitationId, UUID kocId, long offeredFee, long amount, long platformFee,
                                   long netAmount, int taskTotal, int taskDone, boolean hasPayoutAccount,
-                                  KocPayoutResponse payout, boolean payable, String blockReason) {
+                                  KocPayoutResponse payout, boolean payable, String blockReason,
+                                  boolean noPayout) {
         static KocLineResponse of(CampaignSettlementUseCase.KocLine l) {
             return new KocLineResponse(l.invitationId(), l.kocId(), l.offeredFee(), l.amount(), l.platformFee(),
                     l.netAmount(), l.taskTotal(), l.taskDone(), l.hasPayoutAccount(), KocPayoutResponse.of(l.payout()),
-                    l.payable(), l.blockReason());
+                    l.payable(), l.blockReason(), l.noPayout());
         }
     }
 
