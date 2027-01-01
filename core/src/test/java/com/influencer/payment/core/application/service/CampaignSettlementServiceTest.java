@@ -73,7 +73,7 @@ class CampaignSettlementServiceTest {
         var inv = new CampaignGatewayPort.InvitationInfo(UUID.randomUUID(), UUID.randomUUID(), "ACCEPTED", fee, ws);
         campaigns.invitations.add(inv);
         campaigns.tasks.put(ws, java.util.Arrays.stream(taskStatuses)
-                .map(st -> new CampaignGatewayPort.TaskInfo(st, null, null)).toList());
+                .map(st -> new CampaignGatewayPort.TaskInfo(st, null, null, null, false)).toList());
         accounts.put(inv.kocId(), new KocPayoutAccountPort.PayoutAccount("970415", "0123456789", "TRAN HA LINH"));
         return inv;
     }
@@ -203,7 +203,8 @@ class CampaignSettlementServiceTest {
     }
 
     private static CampaignGatewayPort.TaskInfo task(String weight, Integer score) {
-        return new CampaignGatewayPort.TaskInfo("DONE", weight == null ? null : new java.math.BigDecimal(weight), score);
+        return new CampaignGatewayPort.TaskInfo("DONE", weight == null ? null : new java.math.BigDecimal(weight), score,
+                null, false);
     }
 
     @Test
@@ -278,7 +279,7 @@ class CampaignSettlementServiceTest {
         paid(100_000);
         // 70% điểm 8 đã xong, 30% KOC bỏ dở (OVERDUE, chưa điểm)
         var inv = weighted(50_000, task("70", 8), new CampaignGatewayPort.TaskInfo("OVERDUE",
-                new java.math.BigDecimal("30"), null));
+                new java.math.BigDecimal("30"), null, null, false));
         assertThat(service.summary(campaignId, business, TOKEN).kocs()).singleElement()
                 .satisfies(l -> assertThat(l.blockReason()).contains("1/2"));
         assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
@@ -299,7 +300,7 @@ class CampaignSettlementServiceTest {
     @Test
     void taskWeightedNeverPaysScoreOfTaskThatIsNotDone() {
         assertThat(CampaignSettlementService.payoutAmount(true, 100_000, List.of(task("50", 10),
-                new CampaignGatewayPort.TaskInfo("SUBMITTED", new java.math.BigDecimal("50"), 10))))
+                new CampaignGatewayPort.TaskInfo("SUBMITTED", new java.math.BigDecimal("50"), 10, null, false))))
                 .isEqualTo(50_000);
     }
 
@@ -318,7 +319,7 @@ class CampaignSettlementServiceTest {
     }
 
     private static CampaignGatewayPort.TaskInfo fixedTask(String status, String weight) {
-        return new CampaignGatewayPort.TaskInfo(status, new java.math.BigDecimal(weight), null);
+        return new CampaignGatewayPort.TaskInfo(status, new java.math.BigDecimal(weight), null, null, false);
     }
 
     @Test
@@ -405,7 +406,7 @@ class CampaignSettlementServiceTest {
     // ------------------------------------------------------------------ biên (edge cases)
 
     private static CampaignGatewayPort.TaskInfo weightedTask(String status, String weight, Integer score) {
-        return new CampaignGatewayPort.TaskInfo(status, new java.math.BigDecimal(weight), score);
+        return new CampaignGatewayPort.TaskInfo(status, new java.math.BigDecimal(weight), score, null, false);
     }
 
     private Map<UUID, String> reasons() {
@@ -519,7 +520,7 @@ class CampaignSettlementServiceTest {
     void taskWeightedNeedsEveryTaskToHaveWeight() {
         paid(100_000);
         campaigns.status = "COMPLETED";
-        var inv = weighted(50_000, task("100", 8), new CampaignGatewayPort.TaskInfo("DONE", null, 8));
+        var inv = weighted(50_000, task("100", 8), new CampaignGatewayPort.TaskInfo("DONE", null, 8, null, false));
         assertThat(reasons().get(inv.id())).contains("đúng 100%");
         assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
                 .hasMessageContaining("100%");
@@ -648,7 +649,7 @@ class CampaignSettlementServiceTest {
         var lower = new CampaignGatewayPort.InvitationInfo(UUID.randomUUID(), UUID.randomUUID(), "accepted",
                 10_000, ws);
         campaigns.invitations.add(lower);
-        campaigns.tasks.put(ws, List.of(new CampaignGatewayPort.TaskInfo("done", null, null)));
+        campaigns.tasks.put(ws, List.of(new CampaignGatewayPort.TaskInfo("done", null, null, null, false)));
         accounts.put(lower.kocId(), new KocPayoutAccountPort.PayoutAccount("970415", "0123456789", "B"));
         assertThat(service.payKoc(campaignId, lower.id(), business, TOKEN).getAmount()).isEqualTo(9_000);
     }
@@ -756,6 +757,174 @@ class CampaignSettlementServiceTest {
                 .isInstanceOf(InvalidPaymentStateException.class);
         assertThat(campaigns.finalized).isEmpty();
         assertThat(payouts.created).isEmpty();
+    }
+
+    // ------------------------------------------------------------------ KPI (% đạt lượt xem / like)
+
+    /** Task DONE có mục tiêu KPI; percent null = chưa có số liệu (chờ đăng + 7 ngày). Điểm bị bỏ qua. */
+    private static CampaignGatewayPort.TaskInfo kpiTask(String weight, String percent) {
+        return kpiTask("DONE", weight, percent, null);
+    }
+
+    private static CampaignGatewayPort.TaskInfo kpiTask(String status, String weight, String percent, Integer score) {
+        return new CampaignGatewayPort.TaskInfo(status, new java.math.BigDecimal(weight), score,
+                percent == null ? null : new java.math.BigDecimal(percent), true);
+    }
+
+    @Test
+    void kpiTaskPaysWeightTimesAchievedPercent() {
+        // campaign-service đã gộp views / likes / cả hai thành một % đạt (trần 100%) → payment chỉ dùng % đó.
+        // Chỉ lượt xem: đạt 12.000/20.000 = 60% → 100% × 60% của 50.000.
+        assertThat(CampaignSettlementService.payoutAmount(true, 50_000, List.of(kpiTask("100", "60"))))
+                .isEqualTo(30_000);
+        // Chỉ lượt like: 800/1.000 = 80%.
+        assertThat(CampaignSettlementService.payoutAmount(true, 50_000, List.of(kpiTask("100", "80"))))
+                .isEqualTo(40_000);
+        // Cả hai: views 100% (vượt, kẹp trần) + likes 50% → trung bình 75%.
+        assertThat(CampaignSettlementService.payoutAmount(true, 50_000, List.of(kpiTask("100", "75"))))
+                .isEqualTo(37_500);
+        // Hai task KPI 40% / 60%: 40% × 85,5% + 60% × 100% = 94,2%.
+        assertThat(CampaignSettlementService.payoutAmount(true, 100_000,
+                List.of(kpiTask("40", "85.5"), kpiTask("60", "100")))).isEqualTo(94_200);
+    }
+
+    @Test
+    void kpiTaskBoundsZeroAndFullPercent() {
+        assertThat(CampaignSettlementService.payoutAmount(true, 50_000, List.of(kpiTask("100", "0")))).isZero();
+        assertThat(CampaignSettlementService.payoutAmount(true, 50_000, List.of(kpiTask("100", "100"))))
+                .isEqualTo(50_000);
+        assertThat(CampaignSettlementService.payoutAmount(true, 50_000, List.of(kpiTask("100", "0.01"))))
+                .isEqualTo(5);
+    }
+
+    @Test
+    void kpiPercentOutOfRangeIsClampedSoNeverPaysAboveTaskWeight() {
+        // campaign-service không cho % ngoài 0–100; phòng dữ liệu lỗi: 150% tính 100%, âm tính 0%.
+        assertThat(CampaignSettlementService.payoutAmount(true, 50_000, List.of(kpiTask("100", "150"))))
+                .isEqualTo(50_000);
+        assertThat(CampaignSettlementService.payoutAmount(true, 50_000,
+                List.of(kpiTask("50", "-20"), kpiTask("50", "100")))).isEqualTo(25_000);
+    }
+
+    @Test
+    void kpiFractionalAmountRoundsDownOnlyOnce() {
+        // 33,33% × 66,67% + 66,67% × 33,33% = 0,44442222 → 100.001 × 0,444422... = 44.442,6 → 44.442.
+        // (Làm tròn từng task rồi cộng sẽ ra số khác — chỉ làm tròn xuống ở cuối.)
+        assertThat(CampaignSettlementService.payoutAmount(true, 100_001,
+                List.of(kpiTask("33.33", "66.67"), kpiTask("66.67", "33.33")))).isEqualTo(44_442);
+        // 1 × 99,99% = 0,9999 → 0
+        assertThat(CampaignSettlementService.payoutAmount(true, 1, List.of(kpiTask("100", "99.99")))).isZero();
+        // 7 × 50% × 50% = 1,75 → 1
+        assertThat(CampaignSettlementService.payoutAmount(true, 7, List.of(kpiTask("50", "50"), kpiTask("50", "0"))))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void kpiTaskIgnoresScoreAndManualTaskIgnoresPercent() {
+        // Task KPI có điểm (dữ liệu cũ) → vẫn dùng % đạt; task chấm tay không có kpi → dùng điểm, bỏ qua %.
+        assertThat(CampaignSettlementService.payoutAmount(true, 10_000, List.of(kpiTask("DONE", "100", "30", 10))))
+                .isEqualTo(3_000);
+        var manual = new CampaignGatewayPort.TaskInfo("DONE", new java.math.BigDecimal("100"), 5,
+                new java.math.BigDecimal("100"), false);
+        assertThat(CampaignSettlementService.payoutAmount(true, 10_000, List.of(manual))).isEqualTo(5_000);
+    }
+
+    @Test
+    void kpiNeverPaysTaskThatIsNotDoneAndFixedModelIgnoresKpi() {
+        assertThat(CampaignSettlementService.payoutAmount(true, 100_000,
+                List.of(kpiTask("50", "100"), kpiTask("SUBMITTED", "50", "100", null)))).isEqualTo(50_000);
+        // Giá cố định: Σ tỷ lệ task DONE, bỏ qua % KPI.
+        assertThat(CampaignSettlementService.payoutAmount(false, 100_000,
+                List.of(kpiTask("50", "10"), kpiTask("SUBMITTED", "50", "100", null)))).isEqualTo(50_000);
+    }
+
+    @Test
+    void mixedKpiAndScoredTasksPayAndFinalize() {
+        paid(100_000);
+        // 60% chấm tay điểm 7 (42%) + 40% KPI đạt 85,5% (34,2%) = 76,2% của 50.000 = 38.100
+        var inv = weighted(50_000, task("60", 7), kpiTask("40", "85.5"));
+        assertThat(service.summary(campaignId, business, TOKEN).kocs()).singleElement().satisfies(l -> {
+            assertThat(l.amount()).isEqualTo(38_100);
+            assertThat(l.payable()).isTrue();
+            assertThat(l.blockReason()).isNull();
+        });
+        Payout p = service.payKoc(campaignId, inv.id(), business, TOKEN);
+        assertThat(p.getAmount()).isEqualTo(34_290); // 38.100 − phí 10%
+        assertThat(p.getPlatformFee()).isEqualTo(3_810);
+        assertThat(campaigns.finalized).containsExactly(inv.workspaceId());
+    }
+
+    @Test
+    void kpiDoneTaskWithoutPercentBlocksSummaryAndPay() {
+        paid(100_000);
+        var waiting = weighted(10_000, task("50", 8), kpiTask("50", null));
+        var both = weighted(10_000, task("40", null), kpiTask("30", null), kpiTask("30", "90"));
+        Map<UUID, String> reasons = reasons();
+        assertThat(reasons.get(waiting.id())).contains("1 nhiệm vụ chưa có % KPI").doesNotContain("chấm điểm");
+        assertThat(reasons.get(both.id())).contains("1 nhiệm vụ chưa chấm điểm").contains("1 nhiệm vụ chưa có % KPI");
+        assertThat(service.summary(campaignId, business, TOKEN).kocs())
+                .allSatisfy(l -> assertThat(l.payable()).isFalse());
+        assertThatThrownBy(() -> service.payKoc(campaignId, waiting.id(), business, TOKEN))
+                .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("chưa có % KPI");
+        assertThat(campaigns.finalized).isEmpty();
+        assertThat(payouts.created).isEmpty();
+    }
+
+    @Test
+    void kpiTaskWithScoreButNoPercentStillBlocks() {
+        // Task KPI không được chi theo điểm (dù dữ liệu có điểm) — phải có % đạt.
+        paid(100_000);
+        var inv = weighted(10_000, kpiTask("DONE", "100", null, 10));
+        assertThat(reasons().get(inv.id())).contains("chưa có % KPI");
+        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+                .hasMessageContaining("chưa có % KPI");
+        assertThat(payouts.created).isEmpty();
+    }
+
+    @Test
+    void kpiZeroPercentEverywhereHasNoPayout() {
+        paid(100_000);
+        var inv = weighted(50_000, kpiTask("50", "0"), task("50", 0));
+        assertThat(reasons().get(inv.id())).contains("bằng 0").contains("KPI");
+        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+                .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("bằng 0");
+        assertThat(campaigns.finalized).isEmpty();
+        assertThat(payouts.created).isEmpty();
+    }
+
+    @Test
+    void kpiPaysFromPercentAsFinalizedNotAsFirstRead() {
+        paid(100_000);
+        // Đọc lần đầu đạt 100%; Business chỉnh tay còn 40% ngay trước khi chốt → chi theo bản đã chốt.
+        var inv = weighted(50_000, kpiTask("100", "100"));
+        campaigns.afterFinalize.put(inv.workspaceId(), List.of(kpiTask("100", "40")));
+        Payout p = service.payKoc(campaignId, inv.id(), business, TOKEN);
+        assertThat(p.getAmount()).isEqualTo(18_000); // 20.000 − phí 10%
+        assertThat(p.getPlatformFee()).isEqualTo(2_000);
+    }
+
+    @Test
+    void kpiRefusesWhenFinalizedTaskLostItsPercent() {
+        paid(100_000);
+        var inv = weighted(50_000, kpiTask("100", "100"));
+        campaigns.afterFinalize.put(inv.workspaceId(), List.of(kpiTask("100", null)));
+        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+                .hasMessageContaining("chưa có % KPI");
+        assertThat(payouts.created).isEmpty();
+    }
+
+    @Test
+    void kpiOverdueTaskCountsZeroAfterCampaignEndsWithoutNeedingPercent() {
+        paid(100_000);
+        // KPI task OVERDUE (chưa DONE, không có %) không chặn khi chiến dịch đã kết thúc, tính 0%.
+        var inv = weighted(50_000, kpiTask("70", "50"), kpiTask("OVERDUE", "30", null, null));
+        assertThat(reasons().get(inv.id())).contains("1/2");
+        campaigns.status = "COMPLETED";
+        assertThat(service.summary(campaignId, business, TOKEN).kocs()).singleElement().satisfies(l -> {
+            assertThat(l.amount()).isEqualTo(17_500); // 70% × 50% của 50.000
+            assertThat(l.payable()).isTrue();
+        });
+        assertThat(service.payKoc(campaignId, inv.id(), business, TOKEN).getAmount()).isEqualTo(15_750);
     }
 
     // ------------------------------------------------------------------ fakes
