@@ -234,10 +234,10 @@ class PayoutControllerRequestTest {
         }
 
         @Test
-        void invalidBodyFromBusinessStillForbidden() throws Exception {
-            // @PreAuthorize ở mức class chạy trước khi đọc body? Không: @Valid chạy trước → 400. Ghi nhận hành vi.
+        void invalidBodyFromBusinessIs400BeforeRoleCheck() throws Exception {
+            // Hành vi hiện tại: @Valid (resolve tham số) chạy trước proxy @PreAuthorize → body sai nhận 400, không phải 403.
             mvc.perform(post(BASE).with(business()).contentType(MediaType.APPLICATION_JSON).content("{}"))
-                    .andExpect(status().is4xxClientError());
+                    .andExpect(status().isBadRequest());
             verifyNoInteractions(useCase);
         }
     }
