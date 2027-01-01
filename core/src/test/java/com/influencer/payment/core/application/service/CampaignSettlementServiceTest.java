@@ -43,6 +43,7 @@ class CampaignSettlementServiceTest {
     private static final Instant NOW = Instant.parse("2026-11-29T10:00:00Z");
     private static final String TOKEN = "jwt";
     private static final long MIN_PAYOUT = 2_000;
+    private static final long MAX_PAYOUT = 50_000_000;
     private static final Duration UNCLAIMED_AFTER = Duration.ofDays(30);
 
     private final UUID businessId = UUID.randomUUID();
@@ -69,7 +70,7 @@ class CampaignSettlementServiceTest {
                 }
             }, paymentRepo, payments, payouts,
             Clock.fixed(NOW, ZoneOffset.UTC), "https://app/business/campaigns/{campaignId}", MIN_PAYOUT,
-            UNCLAIMED_AFTER);
+            MAX_PAYOUT, UNCLAIMED_AFTER);
 
     private CampaignGatewayPort.InvitationInfo accepted(long fee, String... taskStatuses) {
         UUID ws = UUID.randomUUID();
@@ -826,8 +827,51 @@ class CampaignSettlementServiceTest {
     @Test
     void rejectsInvalidConstructorLimits() {
         assertThatThrownBy(() -> new CampaignSettlementService(campaigns, kocId -> Optional.empty(),
-                null, paymentRepo, payments, payouts, Clock.systemUTC(), null, 0, UNCLAIMED_AFTER))
+                null, paymentRepo, payments, payouts, Clock.systemUTC(), null, 0, MAX_PAYOUT, UNCLAIMED_AFTER))
                 .isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() -> new CampaignSettlementService(campaigns, kocId -> Optional.empty(),
+                null, paymentRepo, payments, payouts, Clock.systemUTC(), null, MIN_PAYOUT, MIN_PAYOUT - 1,
+                UNCLAIMED_AFTER)).isInstanceOf(RuntimeException.class);
+    }
+
+    @Test
+    void aboveMaximumBlocksBeforeFinalizingButStaysOwed() {
+        paid(200_000_000);
+        campaigns.budget = 200_000_000L;
+        campaigns.status = "COMPLETED";
+        // 60.000.000 × 90% = 54.000.000 > 50.000.000
+        var inv = weighted(60_000_000, task("100", 10));
+        var summary = service.summary(campaignId, business, TOKEN);
+        assertThat(summary.kocs()).singleElement().satisfies(l -> {
+            assertThat(l.payable()).isFalse();
+            assertThat(l.noPayout()).isFalse();
+            assertThat(l.blockReason()).contains("vượt mức tối đa");
+        });
+        assertThat(summary.refundBlockReason()).contains("Còn 1 KOC");
+        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+                .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("tối đa");
+        assertThat(campaigns.finalized).isEmpty();
+        assertThat(payouts.created).isEmpty();
+    }
+
+    @Test
+    void endedCampaignAwaitingScoresOrKpiStillHoldsMoney() {
+        paid(100_000);
+        campaigns.status = "COMPLETED";
+        businessAccounts.put(businessId, BusinessPayoutAccount.create(businessId, "970415", "0123456789",
+                "Công ty ABC", NOW));
+        var unscored = weighted(30_000, task("100", null));
+        var summary = service.summary(campaignId, business, TOKEN);
+        assertThat(summary.refundBlockReason()).contains("Còn 1 KOC chưa chốt được thù lao");
+        assertThatThrownBy(() -> service.refund(campaignId, business, TOKEN)).hasMessageContaining("chưa chốt");
+
+        weighted(30_000, kpiTask("100", null)); // chờ số liệu KPI
+        assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason()).contains("Còn 2 KOC");
+
+        // Chấm xong nhưng điểm 0 → chắc chắn không có khoản chi → không còn giữ
+        campaigns.tasks.clear();
+        campaigns.tasks.put(unscored.workspaceId(), List.of(task("100", 0)));
+        assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason()).isNull();
     }
 
     // ------------------------------------------------------------------ lệnh chi bị ngân hàng trả lại (REVERSED)
@@ -952,7 +996,25 @@ class CampaignSettlementServiceTest {
 
     @Test
     void zeroUnclaimedPeriodReleasesImmediatelyAfterEnd() {
-        var immediate = new CampaignSettlementService(campaigns, kocId -> Optional.ofNullable(accounts.get(kocId)),
+        var immediate = newService(Duration.ZERO);
+        paid(100_000);
+        acceptedWithoutAccount(30_000);
+        ended("COMPLETED", NOW);
+        assertThat(immediate.summary(campaignId, business, TOKEN).refundBlockReason()).isNull();
+    }
+
+    @Test
+    void unclaimedPeriodUnderOneDayIsShownInHours() {
+        paid(100_000);
+        var inv = acceptedWithoutAccount(30_000);
+        ended("COMPLETED", NOW.minus(Duration.ofDays(1)));
+        assertThat(newService(Duration.ofHours(12)).summary(campaignId, business, TOKEN).kocs()).singleElement()
+                .satisfies(l -> assertThat(l.blockReason()).contains("quá 12 giờ"));
+        assertThat(inv).isNotNull();
+    }
+
+    private CampaignSettlementService newService(Duration unclaimedAfter) {
+        return new CampaignSettlementService(campaigns, kocId -> Optional.ofNullable(accounts.get(kocId)),
                 new BusinessPayoutAccountRepositoryPort() {
                     @Override
                     public Optional<BusinessPayoutAccount> findByBusinessId(UUID id) {
@@ -964,11 +1026,7 @@ class CampaignSettlementServiceTest {
                         return account;
                     }
                 }, paymentRepo, payments, payouts, Clock.fixed(NOW, ZoneOffset.UTC), null, MIN_PAYOUT,
-                Duration.ZERO);
-        paid(100_000);
-        acceptedWithoutAccount(30_000);
-        ended("COMPLETED", NOW);
-        assertThat(immediate.summary(campaignId, business, TOKEN).refundBlockReason()).isNull();
+                MAX_PAYOUT, unclaimedAfter);
     }
 
     // ------------------------------------------------------------------ KPI (% đạt lượt xem / like)

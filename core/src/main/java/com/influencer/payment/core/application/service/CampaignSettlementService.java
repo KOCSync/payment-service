@@ -81,6 +81,8 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
     private final String returnUrlTemplate;
     /** KOC thực nhận tối thiểu của một lệnh chi (= PAYOUT_MIN_AMOUNT của PayoutService). */
     private final long minPayoutAmount;
+    /** KOC thực nhận tối đa của một lệnh chi (= PAYOUT_MAX_AMOUNT). */
+    private final long maxPayoutAmount;
     /** Sau khoảng này kể từ khi chiến dịch kết thúc, KOC chưa khai tài khoản nhận tiền không còn được giữ tiền. */
     private final Duration unclaimedAfter;
 
@@ -89,7 +91,7 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
                                      BusinessPayoutAccountRepositoryPort businessAccounts,
                                      PaymentRepositoryPort paymentRepository, PaymentUseCase payments,
                                      PayoutUseCase payouts, Clock clock, String returnUrlTemplate,
-                                     long minPayoutAmount, Duration unclaimedAfter) {
+                                     long minPayoutAmount, long maxPayoutAmount, Duration unclaimedAfter) {
         this.campaigns = Objects.requireNonNull(campaigns);
         this.accounts = Objects.requireNonNull(accounts);
         this.businessAccounts = Objects.requireNonNull(businessAccounts);
@@ -98,13 +100,14 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
         this.payouts = Objects.requireNonNull(payouts);
         this.clock = Objects.requireNonNull(clock);
         this.returnUrlTemplate = returnUrlTemplate;
-        if (minPayoutAmount < 1) {
-            throw new IllegalArgumentException("minPayoutAmount phải >= 1");
+        if (minPayoutAmount < 1 || maxPayoutAmount < minPayoutAmount) {
+            throw new IllegalArgumentException("Cần 1 <= minPayoutAmount <= maxPayoutAmount");
         }
         if (unclaimedAfter == null || unclaimedAfter.isNegative()) {
             throw new IllegalArgumentException("unclaimedAfter phải >= 0");
         }
         this.minPayoutAmount = minPayoutAmount;
+        this.maxPayoutAmount = maxPayoutAmount;
         this.unclaimedAfter = unclaimedAfter;
     }
 
@@ -140,6 +143,7 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
 
         List<KocLine> lines = new ArrayList<>();
         int owed = 0;
+        int awaitingRating = 0;
         boolean unclaimedExpired = unclaimedExpired(campaign);
         for (InvitationInfo inv : accepted) {
             List<TaskInfo> tasks = tasksOf(inv, bearerToken);
@@ -150,20 +154,25 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
             Payout payout = latest.get(inv.id().toString());
             // Không có khoản chi: nhiệm vụ chưa sẵn sàng, hoặc KOC thực nhận dưới mức tối thiểu.
             String noPayout = Optional.ofNullable(taskReason(campaign, tasks, amount)).orElse(belowMinimum(net));
-            String reason = blockReason(noPayout, amount, hasAccount, unclaimedExpired, payout, paid,
-                    paid - reserved);
-            if (noPayout == null && (payout == null || RELEASED.contains(payout.getStatus()))
-                    && (hasAccount || !unclaimedExpired)) {
-                owed++; // KOC đủ điều kiện nhận tiền mà chưa được trả (chưa khai tài khoản quá hạn thì thôi giữ)
-            }
+            String reason = Optional.ofNullable(blockReason(noPayout, amount, hasAccount, unclaimedExpired, payout,
+                    paid, paid - reserved)).orElse(aboveMaximum(net));
             // Nhiệm vụ sẵn sàng (bỏ qua kiểm số tiền) mà KOC nhận dưới mức tối thiểu → chắc chắn không có khoản chi.
             boolean noPayoutDue = taskReason(campaign, tasks, 1) == null && belowMinimum(net) != null;
+            boolean unpaid = payout == null || RELEASED.contains(payout.getStatus());
+            if (noPayout == null && unpaid && (hasAccount || !unclaimedExpired)) {
+                owed++; // KOC đủ điều kiện nhận tiền mà chưa được trả (chưa khai tài khoản quá hạn thì thôi giữ)
+            } else if (unpaid && ended(campaign) && campaign.taskWeighted() && unratedReason(tasks) != null) {
+                // Chiến dịch đã kết thúc nhưng task DONE còn chờ chấm điểm / % KPI: chưa biết số tiền → vẫn giữ
+                // tiền, không để Business hoàn trước rồi KOC hết kinh phí (tỷ lệ sai vẫn không giữ, như trước).
+                awaitingRating++;
+            }
             lines.add(new KocLine(inv.id(), inv.kocId(), inv.offeredFee(), amount, amount - net, net, tasks.size(),
                     done, hasAccount, payout, reason == null, reason, noPayoutDue));
         }
         long refundable = Math.max(0, paid - reserved);
         boolean hasRefundAccount = businessAccounts.findByBusinessId(campaign.businessId()).isPresent();
-        String refundReason = refundBlockReason(campaign, lines, owed, refund, refundable, hasRefundAccount);
+        String refundReason = refundBlockReason(campaign, lines, owed, awaitingRating, refund, refundable,
+                hasRefundAccount);
         return new Summary(campaignId, campaign.budget(), paid, reserved, paidOut, fees, PLATFORM_FEE_PERCENT,
                 openInvoice(invoices), lines, refund, refundable, hasRefundAccount, refundReason);
     }
@@ -322,8 +331,9 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
                 .orElse(all.isEmpty() ? null : all.get(0));
     }
 
-    private static String refundBlockReason(CampaignInfo campaign, List<KocLine> lines, int owed, Payout refund,
-                                            long refundable, boolean hasAccount) {
+    @SuppressWarnings("java:S107")
+    private static String refundBlockReason(CampaignInfo campaign, List<KocLine> lines, int owed, int awaitingRating,
+                                            Payout refund, long refundable, boolean hasAccount) {
         if (refund != null && !RELEASED.contains(refund.getStatus())) {
             return refund.getStatus() == PayoutStatus.SUCCEEDED ? "Đã hoàn tiền" : "Đang hoàn tiền";
         }
@@ -336,6 +346,9 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
         }
         if (owed > 0) {
             return "Còn " + owed + " KOC đủ điều kiện nhận thù lao chưa được thanh toán";
+        }
+        if (awaitingRating > 0) {
+            return "Còn " + awaitingRating + " KOC chưa chốt được thù lao (nhiệm vụ chờ chấm điểm / % KPI đạt)";
         }
         if (refundable <= 0) {
             return "Không còn tiền dư để hoàn";
@@ -357,7 +370,8 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
     /** Nhiệm vụ sẵn sàng và KOC thực nhận đạt mức chi tối thiểu; ngược lại không có khoản chi. */
     private void requirePayable(CampaignInfo campaign, List<TaskInfo> tasks, long amount) {
         String reason = Optional.ofNullable(taskReason(campaign, tasks, amount))
-                .orElse(belowMinimum(netAmount(amount)));
+                .or(() -> Optional.ofNullable(belowMinimum(netAmount(amount))))
+                .orElse(aboveMaximum(netAmount(amount)));
         if (reason != null) {
             throw new InvalidPaymentStateException(reason);
         }
@@ -367,6 +381,12 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
     private String belowMinimum(long net) {
         return net >= minPayoutAmount ? null
                 : "KOC thực nhận " + net + "đ, dưới mức chi tối thiểu " + minPayoutAmount + "đ — không có khoản chi";
+    }
+
+    /** KOC thực nhận vượt mức tối đa một lệnh chi (PAYOUT_MAX_AMOUNT): chặn trước khi chốt điểm; null khi đủ. */
+    private String aboveMaximum(long net) {
+        return net <= maxPayoutAmount ? null
+                : "KOC thực nhận " + net + "đ, vượt mức tối đa một lệnh chi " + maxPayoutAmount + "đ";
     }
 
     /** Chiến dịch đã kết thúc / huỷ quá {@code unclaimedAfter}; không biết lúc kết thúc thì coi như chưa quá hạn. */
@@ -506,8 +526,8 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
         }
         if (!hasAccount) {
             return unclaimedExpired
-                    ? "KOC chưa khai báo tài khoản nhận tiền — đã quá " + unclaimedAfter.toDays()
-                            + " ngày sau khi chiến dịch kết thúc, khoản này không còn được giữ cho KOC"
+                    ? "KOC chưa khai báo tài khoản nhận tiền — đã quá " + humanize(unclaimedAfter)
+                            + " sau khi chiến dịch kết thúc, khoản này không còn được giữ cho KOC"
                     : "KOC chưa khai báo tài khoản nhận tiền";
         }
         if (paid == 0) {
@@ -517,6 +537,13 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
             return "Số tiền đã thanh toán cho chiến dịch không đủ";
         }
         return null;
+    }
+
+    private static String humanize(Duration d) {
+        if (d.toDays() >= 1 && d.toHours() % 24 == 0) {
+            return d.toDays() + " ngày";
+        }
+        return d.toHours() >= 1 ? d.toHours() + " giờ" : d.toMinutes() + " phút";
     }
 
     /** PayOS: tối đa 25 ký tự không dấu. */
