@@ -16,6 +16,10 @@ public enum ErrorCode {
     REQ_001("REQ_001", HttpStatus.BAD_REQUEST, "Bad Request"),
     REQ_002("REQ_002", HttpStatus.BAD_REQUEST, "Bad Request"),
     REQ_003("REQ_003", HttpStatus.BAD_REQUEST, "Bad Request"),
+    /** Sai HTTP method cho endpoint. */
+    REQ_004("REQ_004", HttpStatus.METHOD_NOT_ALLOWED, "Method Not Allowed"),
+    /** Content-Type không hỗ trợ (vd. text/plain cho endpoint JSON). */
+    REQ_005("REQ_005", HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Unsupported Media Type"),
     SYS_001("SYS_001", HttpStatus.INTERNAL_SERVER_ERROR, "Internal Server Error");
 
     private final String code;

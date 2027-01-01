@@ -12,7 +12,6 @@ import com.influencer.payment.core.domain.model.PaymentEventType;
 import com.influencer.payment.core.domain.model.PaymentStatus;
 import com.influencer.payment.core.domain.model.PaymentTransaction;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -224,14 +223,12 @@ class PaymentControllerRequestTest {
         }
 
         @Test
-        @Disabled("BUG: GlobalExceptionHandler.handleAny bắt Throwable nên HttpMediaTypeNotSupportedException → 500 SYS_001 thay vì 415")
         void textPlainContentTypeIs415() throws Exception {
             mvc.perform(post(BASE).with(business()).contentType(MediaType.TEXT_PLAIN).content("{\"amount\":1000}"))
                     .andExpect(status().isUnsupportedMediaType());
         }
 
         @Test
-        @Disabled("BUG: Jackson mặc định ACCEPT_FLOAT_AS_INT → amount 1000.9 bị cắt thành 1000 mà không báo lỗi (tiền)")
         void decimalAmountIsRejected() throws Exception {
             createPayment("{\"amount\":1000.9}").andExpect(status().isBadRequest());
             verify(useCase, never()).create(any(), any());
@@ -402,6 +399,12 @@ class PaymentControllerRequestTest {
         }
 
         @Test
+        void xmlAcceptIs406() throws Exception {
+            mvc.perform(get(BASE + "/" + paymentId).with(business()).accept(MediaType.APPLICATION_XML))
+                    .andExpect(status().isNotAcceptable());
+        }
+
+        @Test
         void transactionsHappy() throws Exception {
             PaymentTransaction tx = new PaymentTransaction(UUID.randomUUID(), paymentId, 123456L,
                     PaymentEventType.LINK_CREATED, null, PaymentStatus.PENDING, 50_000L, null, null, null, null,
@@ -462,7 +465,6 @@ class PaymentControllerRequestTest {
         }
 
         @Test
-        @Disabled("BUG: GlobalExceptionHandler.handleAny bắt Throwable nên HttpRequestMethodNotSupportedException → 500 thay vì 405")
         void wrongMethodIs405() throws Exception {
             mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
                             .delete(BASE + "/" + paymentId).with(business()))

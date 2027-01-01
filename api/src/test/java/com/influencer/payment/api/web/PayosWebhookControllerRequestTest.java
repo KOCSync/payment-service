@@ -13,7 +13,6 @@ import com.influencer.payment.core.domain.model.PaymentStatus;
 import com.influencer.payment.core.domain.model.PaymentTransaction;
 import com.influencer.payment.core.domain.util.PayosSignature;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -287,16 +286,16 @@ class PayosWebhookControllerRequestTest {
 
         @ParameterizedTest
         @ValueSource(strings = {"{", "{\"code\":\"00\",", "not json", "{\"data\":{\"orderCode\":1,}}"})
-        @Disabled("BUG: PayosWebhookController.receive gọi mapper.readTree → JsonProcessingException không được map "
-                + "→ 500 SYS_001 (log error) thay vì 400 REQ_002")
         void malformedJsonIs400(String body) throws Exception {
-            send(body).andExpect(status().isBadRequest());
+            send(body).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("REQ_002"));
+            verify(transactionLog, never()).append(any());
         }
 
         @Test
-        @Disabled("BUG: GlobalExceptionHandler.handleAny bắt Throwable → GET webhook trả 500 thay vì 405")
         void getMethodIs405() throws Exception {
-            mvc.perform(get(URL)).andExpect(status().isMethodNotAllowed());
+            mvc.perform(get(URL)).andExpect(status().isMethodNotAllowed())
+                    .andExpect(jsonPath("$.code").value("REQ_004"))
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().string("Allow", "POST"));
         }
     }
 }
