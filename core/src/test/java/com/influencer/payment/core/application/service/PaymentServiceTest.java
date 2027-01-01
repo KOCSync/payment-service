@@ -156,6 +156,82 @@ class PaymentServiceTest {
                         PaymentEventType.STATUS_SYNCED);
     }
 
+    @Test
+    void lateWebhookAfterCancelOrExpiryStillRecordsMoneyReceived() {
+        Payment cancelled = service.create(command(50_000), owner);
+        service.cancel(cancelled.getId(), "đổi ý", owner);
+        assertThat(service.handleWebhook(webhook(cancelled.getOrderCode(), 50_000, "00", true)))
+                .isEqualTo(PaymentEventType.WEBHOOK_PAID);
+        assertThat(repo.findById(cancelled.getId()).orElseThrow().getStatus()).isEqualTo(PaymentStatus.PAID);
+
+        Payment expired = service.create(command(50_000), owner);
+        gateway.infoStatus = PaymentStatus.EXPIRED;
+        assertThat(service.sync(expired.getId(), owner).getStatus()).isEqualTo(PaymentStatus.EXPIRED);
+        assertThat(service.handleWebhook(webhook(expired.getOrderCode(), 50_000, "00", true)))
+                .isEqualTo(PaymentEventType.WEBHOOK_PAID);
+        PaymentTransaction entry = log.get(log.size() - 1);
+        assertThat(entry.statusFrom()).isEqualTo(PaymentStatus.EXPIRED);
+        assertThat(entry.statusTo()).isEqualTo(PaymentStatus.PAID);
+    }
+
+    @Test
+    void webhookAmountBoundaries() {
+        Payment shortByOne = service.create(command(50_000), owner);
+        assertThat(service.handleWebhook(webhook(shortByOne.getOrderCode(), 49_999, "00", true)))
+                .isEqualTo(PaymentEventType.WEBHOOK_AMOUNT_MISMATCH);
+        assertThat(repo.findById(shortByOne.getId()).orElseThrow().getStatus()).isEqualTo(PaymentStatus.PENDING);
+        // Sau khi báo thiếu, webhook đúng số tiền vẫn ghi nhận được
+        assertThat(service.handleWebhook(webhook(shortByOne.getOrderCode(), 50_000, "00", true)))
+                .isEqualTo(PaymentEventType.WEBHOOK_PAID);
+
+        Payment over = service.create(command(50_000), owner);
+        assertThat(service.handleWebhook(webhook(over.getOrderCode(), 50_001, "00", true)))
+                .isEqualTo(PaymentEventType.WEBHOOK_PAID);
+        assertThat(repo.findById(over.getId()).orElseThrow().getAmount()).isEqualTo(50_000);
+    }
+
+    @Test
+    void failedCodeOrMissingFieldsNeverMarkPaid() {
+        Payment p = service.create(command(50_000), owner);
+        assertThat(service.handleWebhook(webhook(p.getOrderCode(), 50_000, "01", true)))
+                .isEqualTo(PaymentEventType.WEBHOOK_FAILED);
+        assertThat(repo.findById(p.getId()).orElseThrow().getStatus()).isEqualTo(PaymentStatus.PENDING);
+
+        // Chữ ký hợp lệ nhưng thiếu amount → không coi là đã trả
+        Map<String, String> noAmount = new LinkedHashMap<>(webhook(p.getOrderCode(), 50_000, "00", true).data());
+        noAmount.put("amount", "");
+        PayosWebhook hook = new PayosWebhook("00", "success", true, noAmount,
+                PayosSignature.sign(noAmount, CHECKSUM), "{}");
+        assertThat(service.handleWebhook(hook)).isEqualTo(PaymentEventType.WEBHOOK_AMOUNT_MISMATCH);
+
+        // Thiếu orderCode → đơn không xác định, không ném lỗi (PayOS không gửi lại vô hạn)
+        Map<String, String> noOrder = new LinkedHashMap<>(noAmount);
+        noOrder.put("orderCode", "abc");
+        PayosWebhook unknown = new PayosWebhook("00", "success", true, noOrder,
+                PayosSignature.sign(noOrder, CHECKSUM), "{}");
+        assertThat(service.handleWebhook(unknown)).isEqualTo(PaymentEventType.WEBHOOK_UNKNOWN_ORDER);
+        assertThat(repo.findById(p.getId()).orElseThrow().getStatus()).isEqualTo(PaymentStatus.PENDING);
+    }
+
+    @Test
+    void duplicateWebhookKeepsFirstBankReference() {
+        Payment p = service.create(command(50_000), owner);
+        service.handleWebhook(webhook(p.getOrderCode(), 50_000, "00", true));
+        Map<String, String> replay = new LinkedHashMap<>(webhook(p.getOrderCode(), 50_000, "00", true).data());
+        replay.put("reference", "FT999");
+        PayosWebhook second = new PayosWebhook("00", "success", true, replay, PayosSignature.sign(replay, CHECKSUM),
+                "{}");
+        assertThat(service.handleWebhook(second)).isEqualTo(PaymentEventType.WEBHOOK_DUPLICATE);
+        assertThat(repo.findById(p.getId()).orElseThrow().getBankReference()).isEqualTo("FT123");
+    }
+
+    @Test
+    void createRejectsNonPositiveAmount() {
+        assertThatThrownBy(() -> service.create(command(0), owner)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.create(command(-1), owner)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(repo.all()).isEmpty();
+    }
+
     // ------------------------------------------------------------------------------------------
 
     private static CreatePaymentCommand command(long amount) {
