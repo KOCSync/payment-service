@@ -1,0 +1,9 @@
+# Chỉ cho test slice của module api (không kết nối dịch vụ ngoài).
+app:
+  security:
+    jwk-set-uri: http://localhost:1/jwks.json
+    allowed-origins: http://localhost:3000
+  internal:
+    secret: test-internal-secret
+  payout:
+    internal-secret: test-payout-secret-0123456789abcdef
