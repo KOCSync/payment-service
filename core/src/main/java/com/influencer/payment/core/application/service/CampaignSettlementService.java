@@ -26,6 +26,8 @@ import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
@@ -61,6 +63,13 @@ import java.util.UUID;
  *       tài khoản nhận hoàn tiền đã khai. KOC đủ điều kiện nhưng chưa khai tài khoản nhận tiền sau
  *       {@code unclaimedAfter} (mặc định 30 ngày) kể từ khi chiến dịch kết thúc thì không còn tính là nợ → Business
  *       hoàn được cả phần đó; KOC khai tài khoản sau khi đã hoàn thì lệnh chi bị chặn vì thiếu kinh phí.</li>
+ *   <li>Chiến dịch COMPLETED: task KPI DONE chưa có % đạt chỉ tính 0% khi đã qua {@code kpiSettleGrace} (mặc định
+ *       10 ngày) kể từ lúc kết thúc — job KPI vẫn ghi % sau khi kết thúc (đăng + 7 ngày); không biết lúc kết thúc thì
+ *       coi như chưa qua. Trong thời gian chờ: giữ tiền (chặn hoàn) và chưa chi / chưa chốt điểm. Chiến dịch huỷ
+ *       (workspace huỷ, job không ghi số đo nữa) tính 0% ngay như trước.</li>
+ *   <li>Chiến dịch COMPLETED mà tổng tỷ lệ task của KOC ≠ 100% (còn task DONE có thể được trả): giữ tiền, chặn hoàn
+ *       cho tới khi Business chỉnh tỷ lệ (workspace đã đóng vẫn chỉnh được) — không để hạ tỷ lệ rồi hoàn hết. Chiến dịch
+ *       huỷ không chỉnh được tỷ lệ nữa nên không giữ.</li>
  * </ol>
  */
 public class CampaignSettlementService implements CampaignSettlementUseCase {
@@ -70,6 +79,8 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
             java.util.Arrays.stream(PayoutStatus.values()).filter(PayoutStatus::releasesFunds).toList());
 
     private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
+    private static final DateTimeFormatter VN_TIME = DateTimeFormatter.ofPattern("HH:mm dd/MM/yyyy")
+            .withZone(ZoneId.of("Asia/Ho_Chi_Minh"));
 
     private final CampaignGatewayPort campaigns;
     private final KocPayoutAccountPort accounts;
@@ -85,13 +96,16 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
     private final long maxPayoutAmount;
     /** Sau khoảng này kể từ khi chiến dịch kết thúc, KOC chưa khai tài khoản nhận tiền không còn được giữ tiền. */
     private final Duration unclaimedAfter;
+    /** Chiến dịch COMPLETED: chờ số đo KPI trong khoảng này kể từ lúc kết thúc rồi mới tính task chưa có % là 0%. */
+    private final Duration kpiSettleGrace;
 
     @SuppressWarnings("java:S107")
     public CampaignSettlementService(CampaignGatewayPort campaigns, KocPayoutAccountPort accounts,
                                      BusinessPayoutAccountRepositoryPort businessAccounts,
                                      PaymentRepositoryPort paymentRepository, PaymentUseCase payments,
                                      PayoutUseCase payouts, Clock clock, String returnUrlTemplate,
-                                     long minPayoutAmount, long maxPayoutAmount, Duration unclaimedAfter) {
+                                     long minPayoutAmount, long maxPayoutAmount, Duration unclaimedAfter,
+                                     Duration kpiSettleGrace) {
         this.campaigns = Objects.requireNonNull(campaigns);
         this.accounts = Objects.requireNonNull(accounts);
         this.businessAccounts = Objects.requireNonNull(businessAccounts);
@@ -106,9 +120,13 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
         if (unclaimedAfter == null || unclaimedAfter.isNegative()) {
             throw new IllegalArgumentException("unclaimedAfter phải >= 0");
         }
+        if (kpiSettleGrace == null || kpiSettleGrace.isNegative()) {
+            throw new IllegalArgumentException("kpiSettleGrace phải >= 0");
+        }
         this.minPayoutAmount = minPayoutAmount;
         this.maxPayoutAmount = maxPayoutAmount;
         this.unclaimedAfter = unclaimedAfter;
+        this.kpiSettleGrace = kpiSettleGrace;
     }
 
     @Override
@@ -144,6 +162,7 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
         List<KocLine> lines = new ArrayList<>();
         int owed = 0;
         int awaitingRating = 0;
+        int awaitingWeights = 0;
         boolean unclaimedExpired = unclaimedExpired(campaign);
         for (InvitationInfo inv : accepted) {
             List<TaskInfo> tasks = tasksOf(inv, bearerToken);
@@ -159,21 +178,26 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
             // Nhiệm vụ sẵn sàng (bỏ qua kiểm số tiền) mà KOC nhận dưới mức tối thiểu → chắc chắn không có khoản chi.
             boolean noPayoutDue = taskReason(campaign, tasks, 1) == null && belowMinimum(net) != null;
             boolean unpaid = payout == null || RELEASED.contains(payout.getStatus());
-            if (noPayout == null && unpaid && (hasAccount || !unclaimedExpired)) {
-                owed++; // KOC đủ điều kiện nhận tiền mà chưa được trả (chưa khai tài khoản quá hạn thì thôi giữ)
-            } else if (unpaid && ended(campaign) && campaign.taskWeighted()
+            boolean keep = unpaid && (hasAccount || !unclaimedExpired); // chưa khai tài khoản quá hạn thì thôi giữ
+            if (noPayout == null && keep) {
+                owed++; // KOC đủ điều kiện nhận tiền mà chưa được trả
+            } else if (keep && ended(campaign) && campaign.taskWeighted()
                     && unratedReason(campaign, tasks) != null) {
-                // Chiến dịch đã kết thúc nhưng task DONE còn chờ chấm điểm / % KPI: chưa biết số tiền → vẫn giữ
-                // tiền, không để Business hoàn trước rồi KOC hết kinh phí (tỷ lệ sai vẫn không giữ, như trước).
+                // Chiến dịch đã kết thúc nhưng task DONE còn chờ chấm điểm / % KPI (trong thời gian chờ số đo): chưa
+                // biết số tiền → vẫn giữ tiền, không để Business hoàn trước rồi KOC hết kinh phí.
                 awaitingRating++;
+            } else if (keep && "COMPLETED".equalsIgnoreCase(campaign.status()) && weightsPending(campaign, tasks)) {
+                // Tổng tỷ lệ ≠ 100% sau khi kết thúc: Business vẫn chỉnh được tỷ lệ → giữ tiền, không để hạ tỷ lệ
+                // rồi hoàn hết.
+                awaitingWeights++;
             }
             lines.add(new KocLine(inv.id(), inv.kocId(), inv.offeredFee(), amount, amount - net, net, tasks.size(),
                     done, hasAccount, payout, reason == null, reason, noPayoutDue));
         }
         long refundable = Math.max(0, paid - reserved);
         boolean hasRefundAccount = businessAccounts.findByBusinessId(campaign.businessId()).isPresent();
-        String refundReason = refundBlockReason(campaign, lines, owed, awaitingRating, refund, refundable,
-                hasRefundAccount);
+        String refundReason = refundBlockReason(campaign, lines, owed, awaitingRating, awaitingWeights, refund,
+                refundable, hasRefundAccount);
         return new Summary(campaignId, campaign.budget(), paid, reserved, paidOut, fees, PLATFORM_FEE_PERCENT,
                 openInvoice(invoices), lines, refund, refundable, hasRefundAccount, refundReason);
     }
@@ -334,7 +358,7 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
 
     @SuppressWarnings("java:S107")
     private static String refundBlockReason(CampaignInfo campaign, List<KocLine> lines, int owed, int awaitingRating,
-                                            Payout refund, long refundable, boolean hasAccount) {
+                                            int awaitingWeights, Payout refund, long refundable, boolean hasAccount) {
         if (refund != null && !RELEASED.contains(refund.getStatus())) {
             return refund.getStatus() == PayoutStatus.SUCCEEDED ? "Đã hoàn tiền" : "Đang hoàn tiền";
         }
@@ -350,6 +374,10 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
         }
         if (awaitingRating > 0) {
             return "Còn " + awaitingRating + " KOC chưa chốt được thù lao (nhiệm vụ chờ chấm điểm / % KPI đạt)";
+        }
+        if (awaitingWeights > 0) {
+            return "Còn " + awaitingWeights + " KOC có tổng tỷ lệ nhiệm vụ chưa đúng 100% — chỉnh tỷ lệ để chốt thù lao"
+                    + " trước khi hoàn tiền";
         }
         if (refundable <= 0) {
             return "Không còn tiền dư để hoàn";
@@ -419,7 +447,7 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
     }
 
     /** Lý do chưa chi được vì nhiệm vụ (hoàn thành / tỷ lệ / điểm); null khi nhiệm vụ đã sẵn sàng để chi. */
-    private static String taskReason(CampaignInfo campaign, List<TaskInfo> tasks, long amount) {
+    private String taskReason(CampaignInfo campaign, List<TaskInfo> tasks, long amount) {
         if (tasks.isEmpty()) {
             return "KOC chưa có nhiệm vụ nào";
         }
@@ -463,11 +491,11 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
     }
 
     /** Task DONE chưa chấm điểm / chưa có % KPI (chờ số liệu đăng + 7 ngày hoặc Business chỉnh tay); null khi đủ. */
-    private static String unratedReason(CampaignInfo campaign, List<TaskInfo> tasks) {
+    private String unratedReason(CampaignInfo campaign, List<TaskInfo> tasks) {
         long unscored = tasks.stream().filter(t -> !t.kpi() && unrated(t)).count();
-        // Chiến dịch đã kết thúc: chốt điểm tự gán 0% cho task KPI DONE chưa có số đo (campaign-service) → tính 0%,
+        // Hết thời gian chờ số đo: chốt điểm tự gán 0% cho task KPI DONE chưa có số đo (campaign-service) → tính 0%,
         // không chặn trước khi chốt; payKoc kiểm lại trên bản đã chốt.
-        long noKpi = ended(campaign) ? 0 : tasks.stream().filter(t -> t.kpi() && unrated(t)).count();
+        long noKpi = kpiSettled(campaign) ? 0 : tasks.stream().filter(t -> t.kpi() && unrated(t)).count();
         if (unscored == 0 && noKpi == 0) {
             return null;
         }
@@ -476,9 +504,43 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
             parts.add(unscored + " nhiệm vụ chưa chấm điểm");
         }
         if (noKpi > 0) {
-            parts.add(noKpi + " nhiệm vụ chưa có % KPI đạt (chờ số liệu đăng + 7 ngày hoặc chỉnh tay)");
+            parts.add(noKpi + " nhiệm vụ chưa có % KPI đạt (" + kpiWait(campaign) + ")");
         }
         return "Còn " + String.join(", ", parts);
+    }
+
+    /**
+     * Chiến dịch đã kết thúc và hết thời gian chờ số đo KPI → task KPI DONE chưa có % tính 0%. Huỷ: tính 0% ngay (workspace
+     * huỷ không nhận số đo nữa). COMPLETED: khi đã qua {@code endedAt + kpiSettleGrace}; không biết endedAt → chưa qua.
+     */
+    private boolean kpiSettled(CampaignInfo campaign) {
+        if ("CANCELLED".equalsIgnoreCase(campaign.status())) {
+            return true;
+        }
+        return ended(campaign) && campaign.endedAt() != null
+                && !clock.instant().isBefore(campaign.endedAt().plus(kpiSettleGrace));
+    }
+
+    private String kpiWait(CampaignInfo campaign) {
+        if (!ended(campaign)) {
+            return "chờ số liệu đăng + 7 ngày hoặc chỉnh tay";
+        }
+        return campaign.endedAt() == null ? "chờ số đo KPI — chưa rõ lúc chiến dịch kết thúc"
+                : "chờ số đo KPI tới " + VN_TIME.format(campaign.endedAt().plus(kpiSettleGrace));
+    }
+
+    /**
+     * Tổng tỷ lệ sai mà sửa tỷ lệ còn có thể đổi số tiền: có task DONE được tính (giá cố định) hoặc task DONE chưa chấm /
+     * có hệ số > 0 (theo tỷ lệ). Task không xong / điểm 0 thì tỷ lệ nào cũng 0đ → không giữ.
+     */
+    private static boolean weightsPending(CampaignInfo campaign, List<TaskInfo> tasks) {
+        if (tasks.isEmpty() || weightReason(tasks) == null) {
+            return false;
+        }
+        if (!campaign.taskWeighted()) {
+            return !legacyFixed(tasks) && tasks.stream().anyMatch(TaskInfo::done);
+        }
+        return tasks.stream().anyMatch(t -> t.done() && (unrated(t) || factor(t).signum() > 0));
     }
 
     /** Mọi task có tỷ lệ và tổng đúng 100%; null khi đủ. */

@@ -52,10 +52,11 @@ public class UseCaseConfig {
             @Value("${app.campaign-invoice.return-url}") String returnUrlTemplate,
             @Value("${app.payout.min-amount}") long minPayoutAmount,
             @Value("${app.payout.max-amount}") long maxPayoutAmount,
-            @Value("${app.campaign-settlement.unclaimed-after}") Duration unclaimedAfter) {
+            @Value("${app.campaign-settlement.unclaimed-after}") Duration unclaimedAfter,
+            @Value("${app.campaign-settlement.kpi-settle-grace}") Duration kpiSettleGrace) {
         return new com.influencer.payment.core.application.service.CampaignSettlementService(campaigns, accounts,
                 businessAccounts, paymentRepository, paymentService, payoutService, clock, returnUrlTemplate,
-                minPayoutAmount, maxPayoutAmount, unclaimedAfter);
+                minPayoutAmount, maxPayoutAmount, unclaimedAfter, kpiSettleGrace);
     }
 
     @Bean
