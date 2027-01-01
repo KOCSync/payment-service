@@ -6,3 +6,9 @@ dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-oauth2-resource-server'
     implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:2.8.9'
 }
+
+dependencies {
+    // Test slice @WebMvcTest: kiểm dữ liệu request đầu vào (không DB, không PayOS thật)
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testImplementation 'org.springframework.security:spring-security-test'
+}
