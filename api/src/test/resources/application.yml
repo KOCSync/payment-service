@@ -7,3 +7,9 @@ app:
     secret: test-internal-secret
   payout:
     internal-secret: test-payout-secret-0123456789abcdef
+spring:
+  # Giữ giống apps/src/main/resources/application.yml (Jackson chặn số thập phân / enum dạng số).
+  jackson:
+    deserialization:
+      accept-float-as-int: false
+      fail-on-numbers-for-enums: true

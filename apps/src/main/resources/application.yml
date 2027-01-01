@@ -5,6 +5,13 @@ spring:
   application:
     name: payment-service
 
+  # Tiền là số nguyên VND: 1000.9 phải bị từ chối (400), không cắt thành 1000; enum gửi số thứ tự → 400.
+  # Giữ song song với api/src/test/resources/application.yml.
+  jackson:
+    deserialization:
+      accept-float-as-int: false
+      fail-on-numbers-for-enums: true
+
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/payment_db}
     username: ${DB_USERNAME:influencer}

@@ -1,5 +1,6 @@
 package com.influencer.payment.api.web;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.influencer.payment.core.application.port.in.PaymentUseCase;
@@ -7,6 +8,7 @@ import com.influencer.payment.core.application.port.in.PayosWebhook;
 import com.influencer.payment.core.domain.model.PaymentEventType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -22,7 +24,7 @@ import java.util.Map;
  * <p>
  * Không có JWT: xác thực bằng chữ ký HMAC (checksum key). Sai chữ ký → 400 (PAY_004).
  * Chữ ký đúng → luôn 200, kể cả orderCode lạ (PayOS gửi webhook test khi lưu URL), để PayOS không gửi lại.
- * Đọc body dạng chuỗi gốc để ghi nhật ký đúng như PayOS gửi.
+ * Đọc body dạng chuỗi gốc để ghi nhật ký đúng như PayOS gửi. JSON hỏng → 400 REQ_002 (chỉ log độ dài, không log body).
  */
 @RestController
 @RequestMapping("/api/v1/payments/webhook")
@@ -40,7 +42,13 @@ public class PayosWebhookController {
 
     @PostMapping("/payos")
     public Map<String, Object> receive(@RequestBody String body) throws IOException {
-        JsonNode root = mapper.readTree(body);
+        JsonNode root;
+        try {
+            root = mapper.readTree(body);
+        } catch (JsonProcessingException e) {
+            log.warn("PayOS webhook: body không phải JSON hợp lệ (length={})", body.length());
+            throw new HttpMessageNotReadableException("Malformed PayOS webhook JSON", null, null);
+        }
         Map<String, String> data = new LinkedHashMap<>();
         for (Map.Entry<String, JsonNode> e : root.path("data").properties()) {
             data.put(e.getKey(), signValue(e.getValue()));

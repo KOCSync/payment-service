@@ -10,7 +10,6 @@ import com.influencer.payment.core.domain.model.PayoutEvent;
 import com.influencer.payment.core.domain.model.PayoutEventType;
 import com.influencer.payment.core.domain.model.PayoutStatus;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -183,7 +182,6 @@ class PayoutControllerRequestTest {
         }
 
         @Test
-        @Disabled("BUG: Jackson ACCEPT_FLOAT_AS_INT → amount 100000.7 bị cắt thành 100000 khi chi tiền, không báo lỗi")
         void decimalAmountRejected() throws Exception {
             create(VALID.replace("100000", "100000.7")).andExpect(status().isBadRequest());
         }
