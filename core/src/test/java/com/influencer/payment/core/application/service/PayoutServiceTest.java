@@ -199,6 +199,52 @@ class PayoutServiceTest {
         assertThat(repo.rows).isEmpty();
     }
 
+    @Test
+    void amountBoundariesAreInclusive() {
+        assertThat(service.create(new CreatePayoutCommand(2_000, "min", "970415", "0123456789", null, null, null,
+                null), "a").getAmount()).isEqualTo(2_000);
+        assertThat(service.create(new CreatePayoutCommand(50_000_000, "max", "970415", "0123456789", null, null,
+                null, null), "a").getAmount()).isEqualTo(50_000_000);
+        for (long bad : new long[] {1_999, 50_000_001, 0, -1}) {
+            assertThatThrownBy(() -> service.create(new CreatePayoutCommand(bad, "x", "970415", "0123456789", null,
+                    null, null, null), "a")).isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThat(repo.rows).hasSize(2);
+    }
+
+    @Test
+    void duplicateSourceIsRejectedBeforeGuardRunsAndCancelledReleasesSource() {
+        service.create(cmd("inv-9"), "business:u1");
+        int[] runs = {0};
+        assertThatThrownBy(() -> service.create(cmd("inv-9"), "business:u1", () -> runs[0]++))
+                .isInstanceOf(InvalidPaymentStateException.class);
+        assertThat(runs[0]).isZero();
+
+        // Lệnh PENDING (chưa rõ kết quả) vẫn giữ nguồn → không tạo lệnh thứ hai
+        payos.unavailableAfterAccept = true;
+        service.create(cmd("inv-10"), "business:u1");
+        payos.unavailableAfterAccept = false;
+        assertThatThrownBy(() -> service.create(cmd("inv-10"), "business:u1"))
+                .isInstanceOf(InvalidPaymentStateException.class);
+
+        payos.state = "CANCELLED";
+        Payout first = repo.rows.values().stream().filter(p -> "inv-9".equals(p.getSourceId())).findFirst()
+                .orElseThrow();
+        assertThat(service.sync(first.getId(), "admin:u1").getStatus()).isEqualTo(PayoutStatus.CANCELLED);
+        payos.state = "PROCESSING";
+        assertThat(service.create(cmd("inv-9"), "business:u1").getStatus()).isEqualTo(PayoutStatus.PROCESSING);
+    }
+
+    @Test
+    void platformFeeIsStoredButNotSentToPayos() {
+        Payout p = service.create(new CreatePayoutCommand(27_000, "KOCSYNC X", "970415", "0123456789",
+                List.of("koc_campaign_fee"), "CAMPAIGN_INVITATION", "inv-fee", UUID.randomUUID(), 3_000), "b");
+        assertThat(p.getAmount()).isEqualTo(27_000);
+        assertThat(p.getPlatformFee()).isEqualTo(3_000);
+        assertThat(p.budgetAmount()).isEqualTo(30_000);
+        assertThat(payos.submits).singleElement().satisfies(r -> assertThat(r.amount()).isEqualTo(27_000));
+    }
+
     // ------------------------------------------------------------------------------------------
 
     private List<PayoutEventType> types(Payout p) {

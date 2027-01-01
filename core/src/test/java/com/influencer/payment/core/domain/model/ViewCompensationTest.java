@@ -185,6 +185,40 @@ class ViewCompensationTest {
         assertThatThrownBy(() -> completed.complete(another, deadline)).isInstanceOf(IllegalStateException.class);
     }
 
+    @Test
+    void decisionOnlyWhileAwaitingModeratorWithPendingReview() {
+        UUID moderator = UUID.randomUUID();
+        var reserved = ViewCompensation.reserve(agreement("206.74", "50"), POLICY, history(5, 100), SIGNED);
+        var awaitingCutoff = reserved.complete(post, deadline);
+        var flaggedNoSnapshot = awaitingCutoff.closeViews(List.of(), true, deadline); // PENDING nhưng chưa có cutoff
+        var settledUnflagged = awaitingCutoff.closeViews(List.of(snapshot(post, 75, deadline)), false, deadline);
+        var fixed = ViewCompensation.reserve(agreement("206.74", "50"), POLICY, history(4, 100), SIGNED)
+                .complete(post, deadline);
+
+        assertThat(reserved.status()).isEqualTo(Status.RESERVED);
+        assertThat(awaitingCutoff.status()).isEqualTo(Status.AWAITING_CUTOFF);
+        assertThat(flaggedNoSnapshot.status()).isEqualTo(Status.AWAITING_RECONCILIATION);
+        assertThat(flaggedNoSnapshot.review()).isEqualTo(ViewCompensation.Review.PENDING);
+        assertThat(settledUnflagged.status()).isEqualTo(Status.SETTLED);
+        assertThat(fixed.status()).isEqualTo(Status.SETTLED);
+        for (ViewCompensation notAwaiting : List.of(reserved, awaitingCutoff, flaggedNoSnapshot, settledUnflagged,
+                fixed)) {
+            for (boolean valid : new boolean[] {true, false}) {
+                assertThatThrownBy(() -> notAwaiting.decide(moderator, valid, deadline.plusSeconds(5)))
+                        .isInstanceOf(IllegalStateException.class);
+            }
+        }
+    }
+
+    @Test
+    void reviewFlagStaysPendingUntilDecidedEvenIfLaterCloseIsUnflagged() {
+        var flagged = complete().closeViews(List.of(), true, deadline);
+        var hold = flagged.closeViews(List.of(snapshot(post, 75, deadline)), false, deadline.plusSeconds(1));
+        assertThat(hold.review()).isEqualTo(ViewCompensation.Review.PENDING);
+        assertThat(hold.settlement()).isNull();
+        assertThat(hold.decision()).isNull();
+    }
+
     private ViewCompensation complete() {
         return ViewCompensation.reserve(agreement("206.74", "50"), POLICY, history(5, 100), SIGNED)
                 .complete(post, deadline);
