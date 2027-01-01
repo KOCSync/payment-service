@@ -1,6 +1,7 @@
 package com.influencer.payment.core.application.port.out;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -31,9 +32,15 @@ public interface CampaignGatewayPort {
     /**
      * @param budget       làm tròn xuống đồng; null nếu campaign chưa nhập ngân sách
      * @param paymentModel FIXED / TASK_WEIGHTED (null nếu chưa chọn)
+     * @param endedAt      lúc chiến dịch kết thúc / huỷ; null khi chưa kết thúc hoặc campaign-service không trả
      */
     record CampaignInfo(UUID id, UUID businessId, String code, String name, String status, Long budget,
-                        String paymentModel) {
+                        String paymentModel, Instant endedAt) {
+
+        public CampaignInfo(UUID id, UUID businessId, String code, String name, String status, Long budget,
+                            String paymentModel) {
+            this(id, businessId, code, name, status, budget, paymentModel, null);
+        }
 
         public boolean taskWeighted() {
             return TASK_WEIGHTED.equalsIgnoreCase(paymentModel);

@@ -81,6 +81,10 @@ app:
   # Invoice chiến dịch: PayOS chuyển về trang chiến dịch ({campaignId} được thay), FE gọi /payments/{id}/sync.
   campaign-invoice:
     return-url: ${CAMPAIGN_INVOICE_RETURN_URL:http://localhost:5173/business/campaigns/{campaignId}}
+  campaign-settlement:
+    # KOC đủ điều kiện nhưng chưa khai tài khoản nhận tiền: quá khoảng này kể từ khi chiến dịch kết thúc / huỷ thì
+    # không còn tính là nợ KOC → Business hoàn được phần tiền đó (ISO-8601 hoặc 30d).
+    unclaimed-after: ${CAMPAIGN_UNCLAIMED_PAYOUT_AFTER:30d}
   # Đọc campaign / lời mời / task bằng JWT của business (campaign-service tự kiểm quyền).
   campaign:
     base-url: ${CAMPAIGN_BASE_URL:http://localhost:8083}

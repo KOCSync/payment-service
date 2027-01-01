@@ -15,6 +15,7 @@ import org.springframework.web.client.RestClientResponseException;
 import java.math.BigDecimal;
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -42,7 +43,7 @@ public class CampaignGatewayAdapter implements CampaignGatewayPort {
         }
         Long budget = body.budget() == null ? null : body.budget().longValue();
         return new CampaignInfo(body.id(), body.businessId(), body.code(), body.name(), body.status(), budget,
-                body.paymentModel());
+                body.paymentModel(), endedAt(body));
     }
 
     @Override
@@ -99,8 +100,29 @@ public class CampaignGatewayAdapter implements CampaignGatewayPort {
         return new UpstreamUnavailableException("campaign-service tạm thời không phản hồi", ex);
     }
 
+    /**
+     * campaign-service chưa có cột thời điểm kết thúc riêng: dùng {@code audit.updatedAt} khi campaign đã
+     * COMPLETED / CANCELLED — domain campaign-service không cho sửa campaign sau khi kết thúc (mọi thao tác đòi
+     * DRAFT / ACTIVE), nên lần cập nhật cuối chính là lúc kết thúc / huỷ.
+     */
+    private static Instant endedAt(CampaignBody body) {
+        boolean ended = "COMPLETED".equalsIgnoreCase(body.status()) || "CANCELLED".equalsIgnoreCase(body.status());
+        if (!ended || body.audit() == null || body.audit().updatedAt() == null) {
+            return null;
+        }
+        try {
+            return Instant.parse(body.audit().updatedAt());
+        } catch (java.time.format.DateTimeParseException e) {
+            return null; // không đọc được → coi như không biết lúc kết thúc (giữ tiền cho KOC)
+        }
+    }
+
     private record CampaignBody(UUID id, String code, UUID businessId, String name, String status, BigDecimal budget,
-                                String paymentModel) {
+                                String paymentModel, AuditBody audit) {
+    }
+
+    /** Đọc dạng chuỗi ISO-8601: RestClient ở đây không đăng ký module java.time của Jackson. */
+    private record AuditBody(String updatedAt) {
     }
 
     private record InvitationBody(UUID id, UUID campaignId, UUID kocId, String status, long offeredFee,

@@ -236,6 +236,28 @@ class PayoutServiceTest {
     }
 
     @Test
+    void reversedPayoutReleasesSourceButSucceededStillBlocks() {
+        Payout first = service.create(cmd("inv-r"), "business:u1");
+        payos.state = "SUCCEEDED";
+        assertThat(service.sync(first.getId(), "admin:u1").getStatus()).isEqualTo(PayoutStatus.SUCCEEDED);
+        assertThatThrownBy(() -> service.create(cmd("inv-r"), "business:u1"))
+                .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("bị trả lại");
+
+        payos.state = "REVERSED"; // ngân hàng trả lại → coi như thất bại
+        assertThat(service.sync(first.getId(), "admin:u1").getStatus()).isEqualTo(PayoutStatus.REVERSED);
+        payos.state = "PROCESSING";
+        Payout second = service.create(cmd("inv-r"), "business:u1");
+        assertThat(second.getId()).isNotEqualTo(first.getId());
+        assertThat(second.getStatus()).isEqualTo(PayoutStatus.PROCESSING);
+    }
+
+    @Test
+    void onlyFailedCancelledReversedReleaseFunds() {
+        assertThat(java.util.Arrays.stream(PayoutStatus.values()).filter(PayoutStatus::releasesFunds))
+                .containsExactlyInAnyOrder(PayoutStatus.FAILED, PayoutStatus.CANCELLED, PayoutStatus.REVERSED);
+    }
+
+    @Test
     void platformFeeIsStoredButNotSentToPayos() {
         Payout p = service.create(new CreatePayoutCommand(27_000, "KOCSYNC X", "970415", "0123456789",
                 List.of("koc_campaign_fee"), "CAMPAIGN_INVITATION", "inv-fee", UUID.randomUUID(), 3_000), "b");
@@ -304,7 +326,7 @@ class PayoutServiceTest {
         @Override
         public boolean existsActiveBySource(String type, String sid) {
             return rows.values().stream().anyMatch(p -> type.equals(p.getSourceType()) && sid.equals(p.getSourceId())
-                    && p.getStatus() != PayoutStatus.FAILED && p.getStatus() != PayoutStatus.CANCELLED);
+                    && !p.getStatus().releasesFunds());
         }
 
         @Override

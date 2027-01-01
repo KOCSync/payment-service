@@ -17,8 +17,9 @@ import java.util.UUID;
 @Component
 public class PayoutRepositoryAdapter implements PayoutRepositoryPort {
 
-    /** Lệnh chi ở các trạng thái này không chặn tạo lệnh chi mới cho cùng đối tượng. */
-    private static final EnumSet<PayoutStatus> CLOSED = EnumSet.of(PayoutStatus.FAILED, PayoutStatus.CANCELLED);
+    /** Lệnh chi ở các trạng thái này không chặn tạo lệnh chi mới cho cùng đối tượng (xem PayoutStatus#releasesFunds). */
+    private static final EnumSet<PayoutStatus> CLOSED = EnumSet.copyOf(
+            java.util.Arrays.stream(PayoutStatus.values()).filter(PayoutStatus::releasesFunds).toList());
 
     private final PayoutJpaRepository jpa;
 

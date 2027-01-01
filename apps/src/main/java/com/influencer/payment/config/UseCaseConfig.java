@@ -49,9 +49,12 @@ public class UseCaseConfig {
             PaymentService paymentService,
             com.influencer.payment.core.application.service.PayoutService payoutService,
             Clock clock,
-            @Value("${app.campaign-invoice.return-url}") String returnUrlTemplate) {
+            @Value("${app.campaign-invoice.return-url}") String returnUrlTemplate,
+            @Value("${app.payout.min-amount}") long minPayoutAmount,
+            @Value("${app.campaign-settlement.unclaimed-after}") Duration unclaimedAfter) {
         return new com.influencer.payment.core.application.service.CampaignSettlementService(campaigns, accounts,
-                businessAccounts, paymentRepository, paymentService, payoutService, clock, returnUrlTemplate);
+                businessAccounts, paymentRepository, paymentService, payoutService, clock, returnUrlTemplate,
+                minPayoutAmount, unclaimedAfter);
     }
 
     @Bean

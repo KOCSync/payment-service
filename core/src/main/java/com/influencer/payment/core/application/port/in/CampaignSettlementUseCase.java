@@ -56,9 +56,18 @@ public interface CampaignSettlementUseCase {
      * @param netAmount   KOC thực nhận = amount × (100 − PLATFORM_FEE_PERCENT)%, làm tròn xuống đồng
      * @param blockReason null khi bấm thanh toán được
      * @param payout      lệnh chi gần nhất của lời mời (null nếu chưa có)
+     * @param noPayout    nhiệm vụ đã chốt xong nhưng KOC thực nhận bằng 0 / dưới mức chi tối thiểu → không có khoản
+     *                    chi (khác "chưa chi được"); không tính là còn nợ KOC
      */
     record KocLine(UUID invitationId, UUID kocId, long offeredFee, long amount, long platformFee, long netAmount,
                    int taskTotal, int taskDone, boolean hasPayoutAccount, Payout payout, boolean payable,
-                   String blockReason) {
+                   String blockReason, boolean noPayout) {
+
+        public KocLine(UUID invitationId, UUID kocId, long offeredFee, long amount, long platformFee, long netAmount,
+                       int taskTotal, int taskDone, boolean hasPayoutAccount, Payout payout, boolean payable,
+                       String blockReason) {
+            this(invitationId, kocId, offeredFee, amount, platformFee, netAmount, taskTotal, taskDone,
+                    hasPayoutAccount, payout, payable, blockReason, false);
+        }
     }
 }
