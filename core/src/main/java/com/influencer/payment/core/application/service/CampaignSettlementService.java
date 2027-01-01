@@ -44,7 +44,8 @@ import java.util.UUID;
  *       (task chưa xong tính 0%), không chấm điểm; dữ liệu cũ chưa có tỷ lệ thì xong hết = đủ thù lao.
  *       Theo tỷ lệ task: KOC xong hết task (ít nhất 1, tất cả DONE), hoặc chiến dịch đã kết thúc / huỷ (task chưa
  *       xong tính 0%, vd. KOC bỏ dở / OVERDUE) → chi
- *       {@code offeredFee × Σ(tỷ lệ % × điểm / 10)} (làm tròn xuống đồng) — cần mọi task DONE có điểm, tổng tỷ lệ
+ *       {@code offeredFee × Σ(tỷ lệ % / 100 × hệ số)} (làm tròn xuống đồng), hệ số = % KPI đạt / 100 với task có
+ *       mục tiêu lượt xem / like, ngược lại điểm / 10 — cần mọi task DONE có điểm (hoặc % KPI), tổng tỷ lệ
  *       = 100%, và điểm được chốt bên campaign-service ngay trước khi tạo lệnh chi.</li>
  *   <li>Phí nền tảng {@value CampaignSettlementUseCase#PLATFORM_FEE_PERCENT}%: KOC thực nhận 90% khoản trên, nhưng
  *       kinh phí chiến dịch vẫn trừ đủ 100% (lệnh chi lưu {@code amount} = thực nhận, {@code platformFee} = phần
@@ -60,6 +61,8 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
 
     /** Lệnh chi không còn giữ tiền (giống chống chi trùng của PayoutService). */
     private static final Set<PayoutStatus> RELEASED = EnumSet.of(PayoutStatus.FAILED, PayoutStatus.CANCELLED);
+
+    private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
 
     private final CampaignGatewayPort campaigns;
     private final KocPayoutAccountPort accounts;
@@ -230,8 +233,10 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
      * <ul>
      *   <li>Giá cố định: {@code offeredFee × Σ tỷ lệ % task DONE / 100} (task chưa xong 0%). Dữ liệu cũ chưa task nào
      *       có tỷ lệ: đủ {@code offeredFee} khi xong hết, ngược lại 0.</li>
-     *   <li>Theo tỷ lệ task: {@code offeredFee × Σ(tỷ lệ % × điểm) / 1000} (100% × điểm 10 = đủ thù lao); task chưa
-     *       có tỷ lệ / điểm tính 0.</li>
+     *   <li>Theo tỷ lệ task: {@code offeredFee × Σ(tỷ lệ % / 100 × hệ số)}, hệ số = % KPI đạt / 100 (task KPI) hoặc
+     *       điểm / 10 (task chấm tay) — 100% × điểm 10 (hoặc đạt 100% KPI) = đủ thù lao; task chưa có tỷ lệ / điểm /
+     *       % KPI tính 0. Tính chính xác bằng BigDecimal, chỉ làm tròn xuống đồng ở cuối → task chấm tay cho kết quả
+     *       y hệt công thức cũ {@code offeredFee × Σ(tỷ lệ % × điểm) / 1000}.</li>
      * </ul>
      */
     static long payoutAmount(boolean taskWeighted, long offeredFee, List<TaskInfo> tasks) {
@@ -245,11 +250,28 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
                     .divide(BigDecimal.valueOf(100), 0, RoundingMode.DOWN).longValueExact();
         }
         BigDecimal earned = tasks.stream()
-                .filter(t -> t.done() && t.weightPercent() != null && t.score() != null)
-                .map(t -> t.weightPercent().multiply(BigDecimal.valueOf(t.score())))
+                .filter(t -> t.done() && t.weightPercent() != null)
+                .map(t -> t.weightPercent().movePointLeft(2).multiply(factor(t)))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
-        return BigDecimal.valueOf(offeredFee).multiply(earned)
-                .divide(BigDecimal.valueOf(1000), 0, RoundingMode.DOWN).longValueExact();
+        return BigDecimal.valueOf(offeredFee).multiply(earned).setScale(0, RoundingMode.DOWN).longValueExact();
+    }
+
+    /**
+     * Hệ số chi của task DONE (0–1, chính xác): % KPI đạt / 100 với task KPI, điểm / 10 với task chấm tay; chưa có
+     * giá trị → 0. % KPI ngoài 0–100 (campaign-service không cho, phòng dữ liệu lỗi) bị kẹp về 0–100 → không bao giờ
+     * chi vượt tỷ lệ của task.
+     */
+    private static BigDecimal factor(TaskInfo t) {
+        if (t.kpi()) {
+            BigDecimal p = t.achievedPercent();
+            return p == null ? BigDecimal.ZERO : p.max(BigDecimal.ZERO).min(HUNDRED).movePointLeft(2);
+        }
+        return t.score() == null ? BigDecimal.ZERO : BigDecimal.valueOf(t.score()).movePointLeft(1);
+    }
+
+    /** Task DONE chưa có căn cứ chi: task KPI chưa có % đạt, task chấm tay chưa có điểm. */
+    private static boolean unrated(TaskInfo t) {
+        return t.done() && (t.kpi() ? t.achievedPercent() == null : t.score() == null);
     }
 
     // ------------------------------------------------------------------ helpers
@@ -333,15 +355,20 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
             if (done < tasks.size() && !ended(campaign)) {
                 return "KOC chưa hoàn thành hết nhiệm vụ (" + done + "/" + tasks.size() + ")";
             }
-            long unscored = tasks.stream().filter(t -> t.done() && t.score() == null).count();
-            if (unscored > 0) {
-                return "Còn " + unscored + " nhiệm vụ chưa chấm điểm";
+            String unrated = unratedReason(tasks);
+            if (unrated != null) {
+                return unrated;
             }
             String weights = weightReason(tasks);
             if (weights != null) {
                 return weights;
             }
-            return amount <= 0 ? "Điểm các nhiệm vụ đều bằng 0 — không có khoản chi" : null;
+            if (amount > 0) {
+                return null;
+            }
+            return tasks.stream().anyMatch(t -> t.done() && t.kpi())
+                    ? "Điểm / % KPI đạt của các nhiệm vụ đều bằng 0 — không có khoản chi"
+                    : "Điểm các nhiệm vụ đều bằng 0 — không có khoản chi";
         }
         // Giá cố định: xong hết, hoặc chiến dịch đã kết thúc (task chưa xong tính 0%).
         if (done < tasks.size() && !ended(campaign)) {
@@ -359,6 +386,23 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
                     : "KOC không hoàn thành nhiệm vụ nào — không có khoản chi";
         }
         return null;
+    }
+
+    /** Task DONE chưa chấm điểm / chưa có % KPI (chờ số liệu đăng + 7 ngày hoặc Business chỉnh tay); null khi đủ. */
+    private static String unratedReason(List<TaskInfo> tasks) {
+        long unscored = tasks.stream().filter(t -> !t.kpi() && unrated(t)).count();
+        long noKpi = tasks.stream().filter(t -> t.kpi() && unrated(t)).count();
+        if (unscored == 0 && noKpi == 0) {
+            return null;
+        }
+        List<String> parts = new ArrayList<>();
+        if (unscored > 0) {
+            parts.add(unscored + " nhiệm vụ chưa chấm điểm");
+        }
+        if (noKpi > 0) {
+            parts.add(noKpi + " nhiệm vụ chưa có % KPI đạt (chờ số liệu đăng + 7 ngày hoặc chỉnh tay)");
+        }
+        return "Còn " + String.join(", ", parts);
     }
 
     /** Mọi task có tỷ lệ và tổng đúng 100%; null khi đủ. */

@@ -46,9 +46,11 @@ public interface CampaignGatewayPort {
     /**
      * @param status        chữ thường hoặc hoa, vd DONE / done
      * @param weightPercent tỷ lệ % thù lao của task (null với campaign giá cố định)
-     * @param score         điểm 0–10 Business chấm (null = chưa chấm)
+     * @param score           điểm 0–10 Business chấm (null = chưa chấm); bỏ qua với task KPI
+     * @param achievedPercent % KPI đạt 0–100 (job đo tại mốc đăng + 7 ngày hoặc Business chỉnh tay; null = chưa có)
+     * @param kpi             task có mục tiêu lượt xem và/hoặc lượt like → trả theo % đạt thay vì điểm
      */
-    record TaskInfo(String status, BigDecimal weightPercent, Integer score) {
+    record TaskInfo(String status, BigDecimal weightPercent, Integer score, BigDecimal achievedPercent, boolean kpi) {
 
         public boolean done() {
             return "DONE".equalsIgnoreCase(status);

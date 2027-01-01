@@ -62,7 +62,8 @@ public class CampaignGatewayAdapter implements CampaignGatewayPort {
                 .headers(h -> h.setBearerAuth(bearerToken)).retrieve()
                 .body(new ParameterizedTypeReference<List<TaskBody>>() { }));
         return body == null ? List.of() : body.stream().filter(Objects::nonNull)
-                .map(t -> new TaskInfo(t.status() == null ? "" : t.status(), t.weightPercent(), t.score()))
+                .map(t -> new TaskInfo(t.status() == null ? "" : t.status(), t.weightPercent(), t.score(),
+                        t.achievedPercent(), t.kpiTargetViews() != null || t.kpiTargetLikes() != null))
                 .toList();
     }
 
@@ -106,6 +107,7 @@ public class CampaignGatewayAdapter implements CampaignGatewayPort {
                                   UUID workspaceId) {
     }
 
-    private record TaskBody(UUID id, String status, BigDecimal weightPercent, Integer score) {
+    private record TaskBody(UUID id, String status, BigDecimal weightPercent, Integer score, Long kpiTargetViews,
+                            Long kpiTargetLikes, BigDecimal achievedPercent) {
     }
 }
