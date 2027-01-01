@@ -865,13 +865,143 @@ class CampaignSettlementServiceTest {
         assertThat(summary.refundBlockReason()).contains("Còn 1 KOC chưa chốt được thù lao");
         assertThatThrownBy(() -> service.refund(campaignId, business, TOKEN)).hasMessageContaining("chưa chốt");
 
-        weighted(30_000, kpiTask("100", null)); // chờ số liệu KPI
-        assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason()).contains("Còn 2 KOC");
+        // Task KPI chưa có số đo khi đã kết thúc: tính 0% (chốt điểm sẽ gán 0%), phần còn lại là nợ KOC
+        weighted(30_000, kpiTask("50", null), task("50", 10));
+        assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason())
+                .isEqualTo("Còn 1 KOC đủ điều kiện nhận thù lao chưa được thanh toán");
 
         // Chấm xong nhưng điểm 0 → chắc chắn không có khoản chi → không còn giữ
         campaigns.tasks.clear();
         campaigns.tasks.put(unscored.workspaceId(), List.of(task("100", 0)));
         assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason()).isNull();
+    }
+
+    // ------------------------------------------------------------------ campaign huỷ: lời mời bị huỷ theo (rule 4)
+
+    private CampaignGatewayPort.InvitationInfo cancelledWithWorkspace(long fee, CampaignGatewayPort.TaskInfo... tasks) {
+        campaigns.paymentModel = "TASK_WEIGHTED";
+        UUID ws = UUID.randomUUID();
+        var inv = new CampaignGatewayPort.InvitationInfo(UUID.randomUUID(), UUID.randomUUID(), "CANCELLED", fee, ws);
+        campaigns.invitations.add(inv);
+        campaigns.tasks.put(ws, List.of(tasks));
+        accounts.put(inv.kocId(), new KocPayoutAccountPort.PayoutAccount("970415", "0123456789", "TRAN HA LINH"));
+        return inv;
+    }
+
+    @Test
+    void cancelledCampaignStillPaysDoneTasksOfCancelledInvitations() {
+        paid(100_000);
+        campaigns.status = "CANCELLED";
+        businessAccounts.put(businessId, BusinessPayoutAccount.create(businessId, "970415", "0123456789",
+                "Công ty ABC", NOW));
+        // 50.000 × (60% × 10/10) = 30.000; task OVERDUE tính 0%
+        var inv = cancelledWithWorkspace(50_000, task("60", 10),
+                new CampaignGatewayPort.TaskInfo("OVERDUE", new java.math.BigDecimal("40"), null, null, false));
+        var summary = service.summary(campaignId, business, TOKEN);
+        assertThat(summary.kocs()).singleElement().satisfies(l -> {
+            assertThat(l.invitationId()).isEqualTo(inv.id());
+            assertThat(l.amount()).isEqualTo(30_000);
+            assertThat(l.payable()).isTrue();
+        });
+        assertThat(summary.refundBlockReason()).isEqualTo("Còn 1 KOC đủ điều kiện nhận thù lao chưa được thanh toán");
+        assertThatThrownBy(() -> service.refund(campaignId, business, TOKEN)).hasMessageContaining("Còn 1 KOC");
+
+        assertThat(service.payKoc(campaignId, inv.id(), business, TOKEN).getAmount()).isEqualTo(27_000);
+        assertThat(campaigns.finalized).containsExactly(inv.workspaceId());
+        payouts.created.get(0).forceStatus(PayoutStatus.SUCCEEDED);
+        // Hoàn phần dư đã trừ phần của KOC
+        assertThat(service.refund(campaignId, business, TOKEN).getAmount()).isEqualTo(70_000);
+    }
+
+    @Test
+    void cancelledInvitationIgnoredWithoutWorkspaceOrWhenCampaignNotCancelled() {
+        paid(100_000);
+        campaigns.status = "CANCELLED";
+        var noWorkspace = new CampaignGatewayPort.InvitationInfo(UUID.randomUUID(), UUID.randomUUID(), "CANCELLED",
+                10_000, null);
+        campaigns.invitations.add(noWorkspace);
+        var declined = new CampaignGatewayPort.InvitationInfo(UUID.randomUUID(), UUID.randomUUID(), "DECLINED",
+                10_000, UUID.randomUUID());
+        campaigns.invitations.add(declined);
+        assertThat(service.summary(campaignId, business, TOKEN).kocs()).isEmpty();
+        assertThatThrownBy(() -> service.payKoc(campaignId, noWorkspace.id(), business, TOKEN))
+                .hasMessageContaining("chưa nhận lời mời");
+        assertThatThrownBy(() -> service.payKoc(campaignId, declined.id(), business, TOKEN))
+                .hasMessageContaining("chưa nhận lời mời");
+
+        // Campaign chưa huỷ (vd. COMPLETED / ACTIVE): lời mời CANCELLED (KOC / Business huỷ riêng) không được chi
+        for (String status : List.of("COMPLETED", "ACTIVE")) {
+            campaigns.status = status;
+            campaigns.invitations.clear();
+            var cancelled = cancelledWithWorkspace(10_000, task("100", 10));
+            assertThat(service.summary(campaignId, business, TOKEN).kocs()).isEmpty();
+            assertThatThrownBy(() -> service.payKoc(campaignId, cancelled.id(), business, TOKEN))
+                    .hasMessageContaining("chưa nhận lời mời");
+        }
+        assertThat(campaigns.finalized).isEmpty();
+        assertThat(payouts.created).isEmpty();
+    }
+
+    @Test
+    void cancelledCampaignCancelledInvitationAwaitingScoreHoldsRefund() {
+        paid(100_000);
+        campaigns.status = "CANCELLED";
+        businessAccounts.put(businessId, BusinessPayoutAccount.create(businessId, "970415", "0123456789",
+                "Công ty ABC", NOW));
+        cancelledWithWorkspace(30_000, task("100", null));
+        assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason()).contains("chưa chốt được");
+    }
+
+    // ------------------------------------------------------------------ ended: task KPI chưa có số đo = 0% (rule 6)
+
+    @Test
+    void endedCampaignDoesNotBlockKpiTaskWithoutPercentBeforeFinalize() {
+        paid(100_000);
+        campaigns.status = "COMPLETED";
+        // 50.000 × (50% × 80% + 50% × 0% chưa có số đo) = 20.000
+        var inv = weighted(50_000, kpiTask("50", "80"), kpiTask("50", null));
+        assertThat(service.summary(campaignId, business, TOKEN).kocs()).singleElement().satisfies(l -> {
+            assertThat(l.blockReason()).isNull();
+            assertThat(l.amount()).isEqualTo(20_000);
+        });
+        // campaign-service gán 0% lúc chốt
+        campaigns.afterFinalize.put(inv.workspaceId(), List.of(kpiTask("50", "80"), kpiTask("50", "0")));
+        assertThat(service.payKoc(campaignId, inv.id(), business, TOKEN).getAmount()).isEqualTo(18_000);
+        assertThat(campaigns.finalized).containsExactly(inv.workspaceId());
+    }
+
+    @Test
+    void endedCampaignAllKpiWithoutPercentIsNoPayoutAndNeverFinalized() {
+        paid(100_000);
+        campaigns.status = "CANCELLED";
+        var inv = weighted(50_000, kpiTask("100", null));
+        // Đã kết thúc, chưa có số đo: chốt sẽ gán 0% → 0đ → biết chắc không có khoản chi, không chốt
+        assertThat(service.summary(campaignId, business, TOKEN).kocs()).singleElement()
+                .satisfies(l -> assertThat(l.noPayout()).isTrue());
+        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+                .hasMessageContaining("không có khoản chi");
+        assertThat(campaigns.finalized).isEmpty();
+    }
+
+    @Test
+    void activeCampaignStillBlocksKpiTaskWithoutPercent() {
+        paid(100_000);
+        var inv = weighted(50_000, kpiTask("50", "80"), kpiTask("50", null));
+        assertThat(reasons().get(inv.id())).contains("chưa có % KPI");
+        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+                .hasMessageContaining("chưa có % KPI");
+        assertThat(campaigns.finalized).isEmpty();
+    }
+
+    @Test
+    void endedCampaignFinalizedTaskLosingPercentIsRecheckedAfterFinalize() {
+        paid(100_000);
+        campaigns.status = "COMPLETED";
+        var inv = weighted(50_000, kpiTask("100", "80"));
+        campaigns.afterFinalize.put(inv.workspaceId(), List.of(task("100", null))); // bản chốt: task chấm tay chưa điểm
+        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+                .hasMessageContaining("chưa chấm điểm");
+        assertThat(payouts.created).isEmpty();
     }
 
     // ------------------------------------------------------------------ lệnh chi bị ngân hàng trả lại (REVERSED)

@@ -121,7 +121,7 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
         List<Payment> invoices = paymentRepository.findByReference(INVOICE_REFERENCE, campaignId);
         long paid = paidAmount(invoices);
         List<InvitationInfo> all = campaigns.invitations(campaignId, bearerToken);
-        List<InvitationInfo> accepted = all.stream().filter(i -> "ACCEPTED".equalsIgnoreCase(i.status())).toList();
+        List<InvitationInfo> accepted = all.stream().filter(i -> settled(campaign, i)).toList();
         Map<String, Payout> latest = latestPayoutBySource(ids(all));
 
         long reserved = 0;
@@ -161,7 +161,8 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
             boolean unpaid = payout == null || RELEASED.contains(payout.getStatus());
             if (noPayout == null && unpaid && (hasAccount || !unclaimedExpired)) {
                 owed++; // KOC đủ điều kiện nhận tiền mà chưa được trả (chưa khai tài khoản quá hạn thì thôi giữ)
-            } else if (unpaid && ended(campaign) && campaign.taskWeighted() && unratedReason(tasks) != null) {
+            } else if (unpaid && ended(campaign) && campaign.taskWeighted()
+                    && unratedReason(campaign, tasks) != null) {
                 // Chiến dịch đã kết thúc nhưng task DONE còn chờ chấm điểm / % KPI: chưa biết số tiền → vẫn giữ
                 // tiền, không để Business hoàn trước rồi KOC hết kinh phí (tỷ lệ sai vẫn không giữ, như trước).
                 awaitingRating++;
@@ -208,7 +209,7 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
         List<InvitationInfo> all = campaigns.invitations(campaignId, bearerToken);
         InvitationInfo inv = all.stream().filter(i -> i.id().equals(invitationId)).findFirst()
                 .orElseThrow(() -> new OperationNotPermittedException("Lời mời không thuộc chiến dịch này"));
-        if (!"ACCEPTED".equalsIgnoreCase(inv.status())) {
+        if (!settled(campaign, inv)) {
             throw new InvalidPaymentStateException("KOC chưa nhận lời mời");
         }
         List<TaskInfo> tasks = tasksOf(inv, bearerToken);
@@ -400,6 +401,19 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
         return tasks.stream().allMatch(t -> t.weightPercent() == null);
     }
 
+    /**
+     * Lời mời được xét chi trả: ACCEPTED; hoặc campaign đã huỷ và lời mời bị huỷ theo (campaign-service chuyển
+     * ACCEPTED → CANCELLED khi huỷ) mà đã có workspace — vẫn trả phần task DONE. Lời mời huỷ chưa có workspace
+     * (chưa từng nhận) thì bỏ qua.
+     */
+    private static boolean settled(CampaignInfo campaign, InvitationInfo inv) {
+        if ("ACCEPTED".equalsIgnoreCase(inv.status())) {
+            return true;
+        }
+        return "CANCELLED".equalsIgnoreCase(campaign.status()) && "CANCELLED".equalsIgnoreCase(inv.status())
+                && inv.workspaceId() != null;
+    }
+
     private static boolean ended(CampaignInfo campaign) {
         return "COMPLETED".equalsIgnoreCase(campaign.status()) || "CANCELLED".equalsIgnoreCase(campaign.status());
     }
@@ -415,7 +429,7 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
             if (done < tasks.size() && !ended(campaign)) {
                 return "KOC chưa hoàn thành hết nhiệm vụ (" + done + "/" + tasks.size() + ")";
             }
-            String unrated = unratedReason(tasks);
+            String unrated = unratedReason(campaign, tasks);
             if (unrated != null) {
                 return unrated;
             }
@@ -449,9 +463,11 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
     }
 
     /** Task DONE chưa chấm điểm / chưa có % KPI (chờ số liệu đăng + 7 ngày hoặc Business chỉnh tay); null khi đủ. */
-    private static String unratedReason(List<TaskInfo> tasks) {
+    private static String unratedReason(CampaignInfo campaign, List<TaskInfo> tasks) {
         long unscored = tasks.stream().filter(t -> !t.kpi() && unrated(t)).count();
-        long noKpi = tasks.stream().filter(t -> t.kpi() && unrated(t)).count();
+        // Chiến dịch đã kết thúc: chốt điểm tự gán 0% cho task KPI DONE chưa có số đo (campaign-service) → tính 0%,
+        // không chặn trước khi chốt; payKoc kiểm lại trên bản đã chốt.
+        long noKpi = ended(campaign) ? 0 : tasks.stream().filter(t -> t.kpi() && unrated(t)).count();
         if (unscored == 0 && noKpi == 0) {
             return null;
         }
