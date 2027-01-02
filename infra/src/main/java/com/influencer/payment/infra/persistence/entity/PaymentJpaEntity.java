@@ -70,6 +70,10 @@ public class PaymentJpaEntity {
     @Column(name = "status_reason")
     private String statusReason;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "late_from_status", length = 32)
+    private PaymentStatus lateFromStatus;
+
     @Column(name = "created_at")
     private Instant createdAt;
 
@@ -104,6 +108,7 @@ public class PaymentJpaEntity {
         e.paidAt = p.getPaidAt();
         e.bankReference = p.getBankReference();
         e.statusReason = p.getStatusReason();
+        e.lateFromStatus = p.getLateFromStatus();
         e.createdAt = p.getCreatedAt();
         e.createdBy = p.getCreatedBy();
         e.updatedAt = p.getUpdatedAt();
@@ -114,6 +119,6 @@ public class PaymentJpaEntity {
     public Payment toDomain() {
         return Payment.restore(id, orderCode, payerUserId, businessProfileId, referenceType, referenceId,
                 amount, currency, description, status, paymentLinkId, checkoutUrl, qrCode, expiredAt, paidAt,
-                bankReference, statusReason, createdAt, createdBy, updatedAt, updatedBy);
+                bankReference, statusReason, lateFromStatus, createdAt, createdBy, updatedAt, updatedBy);
     }
 }

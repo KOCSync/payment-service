@@ -8,6 +8,11 @@ public enum PaymentEventType {
     LINK_CREATE_FAILED,
     /** Webhook hợp lệ, đã nhận tiền → PAID. */
     WEBHOOK_PAID,
+    /**
+     * Webhook hợp lệ, đã nhận tiền nhưng về trễ (hoá đơn đã CANCELLED / EXPIRED, hoặc giờ chuyển khoản sau hạn link)
+     * → PAID, đánh dấu {@code late_from_status}. Tính vào số đã nạp một lần; dư thì hoàn cho Business khi quyết toán.
+     */
+    WEBHOOK_LATE_PAID,
     /** Webhook hợp lệ nhưng payment đã PAID trước đó (PayOS gửi lại). */
     WEBHOOK_DUPLICATE,
     /** Webhook hợp lệ nhưng code khác "00" (giao dịch không thành công). */

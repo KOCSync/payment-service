@@ -55,7 +55,7 @@ final class WebTestSupport {
     static Payment payment(UUID id, PaymentStatus status) {
         return Payment.restore(id, 123456L, USER_ID, BUSINESS_PROFILE_ID, "CAMPAIGN", UUID.randomUUID(), 50_000L,
                 "VND", "KOSYNC 123456", status, "link-1", "https://pay.payos.vn/web/link-1", "qr-data",
-                NOW.plusSeconds(900), null, null, null, NOW, USER_ID, NOW, USER_ID);
+                NOW.plusSeconds(900), null, null, null, null, NOW, USER_ID, NOW, USER_ID);
     }
 
     static Payout payout(UUID id, PayoutStatus status) {

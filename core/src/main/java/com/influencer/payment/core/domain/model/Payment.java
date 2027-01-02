@@ -29,6 +29,12 @@ public class Payment {
     private Instant paidAt;
     private String bankReference;
     private String statusReason;
+    /**
+     * Trạng thái của hoá đơn ngay trước khi tiền về trễ (CANCELLED / EXPIRED / FAILED), hoặc {@code PENDING} khi PayOS
+     * báo thời điểm chuyển khoản sau {@code expiredAt}; null = thanh toán đúng hạn. Dấu vết "thanh toán trễ" — payment
+     * vẫn PAID (tiền đã vào tài khoản) và tính vào số đã nạp đúng một lần như mọi invoice PAID.
+     */
+    private PaymentStatus lateFromStatus;
     private final Instant createdAt;
     private final UUID createdBy;
     private Instant updatedAt;
@@ -38,8 +44,8 @@ public class Payment {
     private Payment(UUID id, long orderCode, UUID payerUserId, UUID businessProfileId, String referenceType,
                     UUID referenceId, long amount, String currency, String description, PaymentStatus status,
                     String paymentLinkId, String checkoutUrl, String qrCode, Instant expiredAt, Instant paidAt,
-                    String bankReference, String statusReason, Instant createdAt, UUID createdBy,
-                    Instant updatedAt, UUID updatedBy) {
+                    String bankReference, String statusReason, PaymentStatus lateFromStatus, Instant createdAt,
+                    UUID createdBy, Instant updatedAt, UUID updatedBy) {
         this.id = Objects.requireNonNull(id, "id");
         this.orderCode = orderCode;
         this.payerUserId = payerUserId;
@@ -57,6 +63,7 @@ public class Payment {
         this.paidAt = paidAt;
         this.bankReference = bankReference;
         this.statusReason = statusReason;
+        this.lateFromStatus = lateFromStatus;
         this.createdAt = createdAt;
         this.createdBy = createdBy;
         this.updatedAt = updatedAt;
@@ -72,7 +79,7 @@ public class Payment {
         }
         return new Payment(UUID.randomUUID(), orderCode, payerUserId, businessProfileId, referenceType,
                 referenceId, amount, "VND", description, PaymentStatus.PENDING, null, null, null,
-                expiredAt, null, null, null, now, payerUserId, now, payerUserId);
+                expiredAt, null, null, null, null, now, payerUserId, now, payerUserId);
     }
 
     @SuppressWarnings("java:S107")
@@ -80,11 +87,11 @@ public class Payment {
                                   String referenceType, UUID referenceId, long amount, String currency,
                                   String description, PaymentStatus status, String paymentLinkId,
                                   String checkoutUrl, String qrCode, Instant expiredAt, Instant paidAt,
-                                  String bankReference, String statusReason, Instant createdAt, UUID createdBy,
-                                  Instant updatedAt, UUID updatedBy) {
+                                  String bankReference, String statusReason, PaymentStatus lateFromStatus,
+                                  Instant createdAt, UUID createdBy, Instant updatedAt, UUID updatedBy) {
         return new Payment(id, orderCode, payerUserId, businessProfileId, referenceType, referenceId, amount,
                 currency, description, status, paymentLinkId, checkoutUrl, qrCode, expiredAt, paidAt,
-                bankReference, statusReason, createdAt, createdBy, updatedAt, updatedBy);
+                bankReference, statusReason, lateFromStatus, createdAt, createdBy, updatedAt, updatedBy);
     }
 
     public void attachLink(String paymentLinkId, String checkoutUrl, String qrCode, Instant now) {
@@ -102,18 +109,34 @@ public class Payment {
     }
 
     /**
-     * Ghi nhận đã nhận tiền. Tiền đã vào tài khoản là sự thật, nên payment CANCELLED/EXPIRED
-     * mà vẫn nhận được tiền (chuyển khoản trễ) cũng chuyển sang PAID — nhật ký giữ status_from.
+     * Ghi nhận đã nhận tiền. Tiền đã vào tài khoản là sự thật, nên payment CANCELLED / EXPIRED / FAILED mà vẫn nhận
+     * được tiền (chuyển khoản trễ) cũng chuyển sang PAID — giữ dấu vết ở {@link #getLateFromStatus()} và
+     * {@code statusReason}. Đã PAID thì ném lỗi (người gọi kiểm trước → webhook lặp không cộng hai lần).
      */
     public void markPaid(String bankReference, Instant paidAt, Instant now) {
         if (status == PaymentStatus.PAID) {
             throw new InvalidPaymentStateException("Payment đã PAID");
         }
+        Instant at = paidAt == null ? now : paidAt;
+        PaymentStatus before = status;
+        // PENDING: chỉ coi là trễ khi PayOS báo giờ chuyển khoản (paidAt) sau expiredAt — sync không có giờ thật.
+        if (before != PaymentStatus.PENDING || (paidAt != null && expiredAt != null && paidAt.isAfter(expiredAt))) {
+            this.lateFromStatus = before;
+            this.statusReason = before == PaymentStatus.PENDING
+                    ? "Thanh toán trễ: tiền về sau khi link đã hết hạn"
+                    : "Thanh toán trễ: tiền về sau khi hoá đơn đã " + before;
+        } else {
+            this.statusReason = null;
+        }
         this.status = PaymentStatus.PAID;
         this.bankReference = bankReference;
-        this.paidAt = paidAt == null ? now : paidAt;
-        this.statusReason = null;
+        this.paidAt = at;
         touch(now, null);
+    }
+
+    /** Tiền về sau khi hoá đơn đã huỷ / hết hạn (xem {@link #getLateFromStatus()}). */
+    public boolean isLatePaid() {
+        return status == PaymentStatus.PAID && lateFromStatus != null;
     }
 
     public void cancel(String reason, UUID actorId, Instant now) {
@@ -129,7 +152,7 @@ public class Payment {
             return false;
         }
         if (gatewayStatus == PaymentStatus.PAID) {
-            markPaid(bankReference, now, now);
+            markPaid(bankReference, null, now);
             return true;
         }
         if (status != PaymentStatus.PENDING) {
@@ -177,6 +200,7 @@ public class Payment {
     public Instant getPaidAt() { return paidAt; }
     public String getBankReference() { return bankReference; }
     public String getStatusReason() { return statusReason; }
+    public PaymentStatus getLateFromStatus() { return lateFromStatus; }
     public Instant getCreatedAt() { return createdAt; }
     public UUID getCreatedBy() { return createdBy; }
     public Instant getUpdatedAt() { return updatedAt; }
