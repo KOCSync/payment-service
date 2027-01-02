@@ -121,6 +121,14 @@ public class PayoutService implements PayoutUseCase {
     }
 
     @Override
+    public List<Payout> allBySourceFamily(String sourceType, String baseId) {
+        if (sourceType == null || baseId == null || baseId.isBlank()) {
+            return List.of();
+        }
+        return repository.findAllBySourceFamily(sourceType, baseId);
+    }
+
+    @Override
     public List<Payout> succeededBySource(String sourceType, java.util.Collection<String> sourceIds) {
         if (sourceType == null || sourceType.isBlank()) {
             throw new IllegalArgumentException("sourceType bắt buộc");

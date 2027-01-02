@@ -69,6 +69,12 @@ public class PayoutRepositoryAdapter implements PayoutRepositoryPort {
     }
 
     @Override
+    public List<Payout> findAllBySourceFamily(String sourceType, String baseId) {
+        return jpa.findAllBySourceFamily(sourceType, baseId, baseId + ":%").stream()
+                .map(PayoutJpaEntity::toDomain).toList();
+    }
+
+    @Override
     public List<Payout> findByRecipientKoc(UUID kocId) {
         return jpa.findByRecipientKocIdOrderByCreatedAtDesc(kocId).stream().map(PayoutJpaEntity::toDomain).toList();
     }

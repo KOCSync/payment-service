@@ -42,6 +42,12 @@ public interface PayoutJpaRepository extends JpaRepository<PayoutJpaEntity, UUID
     @Query("select p from PayoutJpaEntity p where p.sourceType = :type and p.sourceId in :ids order by p.createdAt desc")
     List<PayoutJpaEntity> findAllBySource(@Param("type") String type, @Param("ids") Collection<String> sourceIds);
 
+    /** baseId là UUID (không có ký tự đại diện của LIKE) — prefix = baseId + ":%". */
+    @Query("select p from PayoutJpaEntity p where p.sourceType = :type and (p.sourceId = :base or p.sourceId like :prefix)"
+            + " order by p.createdAt desc")
+    List<PayoutJpaEntity> findAllBySourceFamily(@Param("type") String type, @Param("base") String baseId,
+                                                @Param("prefix") String prefix);
+
     List<PayoutJpaEntity> findByRecipientKocIdOrderByCreatedAtDesc(UUID recipientKocId);
 
     @Query("select p from PayoutJpaEntity p where (:status is null or p.status = :status) order by p.createdAt desc")
