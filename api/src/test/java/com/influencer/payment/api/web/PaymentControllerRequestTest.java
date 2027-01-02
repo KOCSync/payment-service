@@ -241,6 +241,35 @@ class PaymentControllerRequestTest {
         }
     }
 
+    /** Số / boolean vào field String → 400 REQ_002, không bị ép thành chuỗi (chiều chuỗi → số vẫn nhận). */
+    @Nested
+    class NoScalarToStringCoercion {
+
+        @ParameterizedTest
+        @ValueSource(strings = {"description", "referenceType", "returnUrl", "cancelUrl", "buyerName"})
+        void numberIntoStringFieldIs400(String field) throws Exception {
+            expectMalformed(createPayment("{\"amount\":1000,\"" + field + "\":12345678}"));
+            verifyNoInteractions(useCase);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"true", "false", "1.5", "-1", "0"})
+        void nonStringScalarIntoDescriptionIs400(String value) throws Exception {
+            expectMalformed(createPayment("{\"amount\":1000,\"description\":" + value + "}"));
+            verifyNoInteractions(useCase);
+        }
+
+        @Test
+        void quotedDigitsStillAcceptedAsString() throws Exception {
+            createPayment("{\"amount\":1000,\"description\":\"12345678\"}").andExpect(status().isCreated());
+        }
+
+        @Test
+        void nullStringFieldStillAllowed() throws Exception {
+            createPayment("{\"amount\":1000,\"description\":null}").andExpect(status().isCreated());
+        }
+    }
+
     @Nested
     class CreateBoundaries {
 
