@@ -2,6 +2,7 @@ package com.influencer.payment.core.application.service;
 
 import com.influencer.payment.core.application.port.in.Actor;
 import com.influencer.payment.core.application.port.in.CreatePaymentCommand;
+import com.influencer.payment.core.application.port.in.PaymentUseCase;
 import com.influencer.payment.core.application.port.in.PayosWebhook;
 import com.influencer.payment.core.application.port.out.PaymentRepositoryPort;
 import com.influencer.payment.core.application.port.out.PaymentTransactionLogPort;
@@ -82,6 +83,47 @@ class PaymentServiceTest {
         assertThat(p.getExpiredAt()).isEqualTo(NOW.plus(Duration.ofMinutes(15)));
         assertThat(gateway.lastRequest.returnUrl()).isEqualTo("https://ko-sync.io.vn/ok");
         assertThat(log).extracting(PaymentTransaction::eventType).containsExactly(PaymentEventType.LINK_CREATED);
+    }
+
+    @Test
+    void campaignFundingSumsPaidAndOpenPendingInvoicesOfThatCampaign() {
+        UUID campaign = UUID.randomUUID();
+        assertThat(service.campaignFunding(campaign)).isEqualTo(new PaymentUseCase.CampaignFunding(0, 0)); // chưa nạp
+        Payment paid1 = invoice(campaign, 300_000);
+        paid1.markPaid("FT1", NOW, NOW);
+        repo.save(paid1);
+        Payment paid2 = invoice(campaign, 200_000);
+        paid2.markPaid("FT2", NOW, NOW);
+        repo.save(paid2);
+        Payment open = invoice(campaign, 999_000); // PENDING, link còn hạn → đang nạp
+        open.attachLink("l1", "https://pay.payos.vn/x", "qr", NOW);
+        repo.save(open);
+        repo.save(invoice(campaign, 11_000)); // PENDING chưa có link (tạo link lỗi giữa chừng) → không trả được
+        Payment expiredLink = Payment.newPending(9_100, owner.userId(), owner.businessProfileId(), "CAMPAIGN_INVOICE",
+                campaign, 22_000, "x", NOW.minus(Duration.ofMinutes(1)), NOW.minus(Duration.ofMinutes(16)));
+        expiredLink.attachLink("l2", "https://pay.payos.vn/y", "qr", NOW.minus(Duration.ofMinutes(16)));
+        repo.save(expiredLink); // quá expiredAt
+        Payment cancelledLink = invoice(campaign, 33_000);
+        cancelledLink.attachLink("l3", "https://pay.payos.vn/z", "qr", NOW);
+        cancelledLink.cancel("x", owner.userId(), NOW);
+        repo.save(cancelledLink);
+        Payment failed = invoice(campaign, 44_000);
+        failed.markLinkFailed("x", NOW);
+        repo.save(failed);
+        Payment otherRef = Payment.newPending(9_001, owner.userId(), owner.businessProfileId(), "CAMPAIGN", campaign,
+                700_000, "x", NOW.plus(Duration.ofMinutes(15)), NOW);
+        otherRef.markPaid("FT3", NOW, NOW);
+        repo.save(otherRef); // khác referenceType
+        Payment otherCampaign = invoice(UUID.randomUUID(), 50_000);
+        otherCampaign.markPaid("FT4", NOW, NOW);
+        repo.save(otherCampaign);
+
+        assertThat(service.campaignFunding(campaign)).isEqualTo(new PaymentUseCase.CampaignFunding(500_000, 999_000));
+    }
+
+    private Payment invoice(UUID campaign, long amount) {
+        return repo.save(Payment.newPending(repo.all().size() + 5_000L, owner.userId(), owner.businessProfileId(),
+                "CAMPAIGN_INVOICE", campaign, amount, "x", NOW.plus(Duration.ofMinutes(15)), NOW));
     }
 
     @Test

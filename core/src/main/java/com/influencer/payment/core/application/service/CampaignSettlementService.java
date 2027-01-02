@@ -357,9 +357,12 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
         if (open != null && open.getAmount() == due) {
             return open;
         }
-        if (open != null && cancelled(campaign)) {
-            // Link nạp theo ngân sách tạo trước khi dừng còn hạn: huỷ để Business không trả nhầm số cũ (chỉ nạp phần thiếu).
-            payments.cancel(open.getId(), "Chiến dịch đã dừng — thay bằng hoá đơn nạp phần thiếu", actor);
+        if (open != null) {
+            // Link cũ còn hạn với số khác (ngân sách đổi / chiến dịch dừng): huỷ trước khi tạo link mới để Business không
+            // trả cả hai link (nạp thừa, tiền kẹt tới khi quyết toán).
+            payments.cancel(open.getId(), cancelled(campaign)
+                    ? "Chiến dịch đã dừng — thay bằng hoá đơn nạp phần thiếu"
+                    : "Ngân sách chiến dịch đã đổi — thay bằng hoá đơn mới", actor);
         }
         String returnUrl = returnUrlTemplate == null || returnUrlTemplate.isBlank() ? null
                 : returnUrlTemplate.replace("{campaignId}", campaignId.toString());
