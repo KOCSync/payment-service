@@ -212,13 +212,19 @@ public class PaymentService implements PaymentUseCase {
     }
 
     @Override
-    public long paidCampaignFunding(UUID campaignId) {
-        return repository.findByReference(
-                        com.influencer.payment.core.application.port.in.CampaignSettlementUseCase.INVOICE_REFERENCE,
-                        campaignId).stream()
-                .filter(p -> p.getStatus() == PaymentStatus.PAID)
-                .mapToLong(Payment::getAmount)
-                .sum();
+    public CampaignFunding campaignFunding(UUID campaignId) {
+        List<Payment> invoices = repository.findByReference(
+                com.influencer.payment.core.application.port.in.CampaignSettlementUseCase.INVOICE_REFERENCE,
+                campaignId);
+        Instant now = clock.instant();
+        long paid = invoices.stream().filter(p -> p.getStatus() == PaymentStatus.PAID)
+                .mapToLong(Payment::getAmount).sum();
+        // Link đang mở còn hạn: tiền có thể về bất cứ lúc nào → tính như đã nạp khi chặn giảm ngân sách.
+        long pending = invoices.stream()
+                .filter(p -> p.getStatus() == PaymentStatus.PENDING && p.getCheckoutUrl() != null)
+                .filter(p -> p.getExpiredAt() == null || p.getExpiredAt().isAfter(now))
+                .mapToLong(Payment::getAmount).sum();
+        return new CampaignFunding(paid, pending);
     }
 
     // ------------------------------------------------------------------------------------------

@@ -1780,6 +1780,19 @@ class CampaignSettlementServiceTest {
     }
 
     @Test
+    void budgetChangeCancelsStaleOpenInvoiceBeforeNewOne() {
+        Payment old = service.createInvoice(campaignId, business, TOKEN); // 100.000, chưa trả
+        campaigns.budget = 150_000L; // Business tăng ngân sách khi link cũ còn hạn
+        Payment fresh = service.createInvoice(campaignId, business, TOKEN);
+        assertThat(fresh.getAmount()).isEqualTo(150_000);
+        assertThat(payments.cancelled).containsExactly(old.getId()); // không để 2 link cùng trả được
+        assertThat(service.summary(campaignId, business, TOKEN).openInvoice().getId()).isEqualTo(fresh.getId());
+        // Cùng số → dùng lại link, không huỷ thêm
+        assertThat(service.createInvoice(campaignId, business, TOKEN).getId()).isEqualTo(fresh.getId());
+        assertThat(payments.cancelled).containsExactly(old.getId());
+    }
+
+    @Test
     void stoppedCampaignCancelsStaleBudgetInvoiceBeforeTopUp() {
         Payment budgetLink = service.createInvoice(campaignId, business, TOKEN); // 100.000 theo ngân sách, chưa trả
         ended("CANCELLED", NOW);
@@ -2325,7 +2338,7 @@ class CampaignSettlementServiceTest {
 
         @Override public Payment get(UUID paymentId, Actor actor) { throw new UnsupportedOperationException(); }
         @Override public List<Payment> listMine(Actor actor) { return List.of(); }
-        @Override public long paidCampaignFunding(UUID campaignId) { throw new UnsupportedOperationException(); }
+        @Override public CampaignFunding campaignFunding(UUID campaignId) { throw new UnsupportedOperationException(); }
         @Override public List<PaymentTransaction> transactions(UUID id, Actor actor) { return List.of(); }
         final List<UUID> cancelled = new ArrayList<>();
 

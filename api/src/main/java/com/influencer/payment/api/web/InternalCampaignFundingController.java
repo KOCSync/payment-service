@@ -34,16 +34,20 @@ public class InternalCampaignFundingController {
         this.useCase = useCase;
     }
 
-    /** {@code paidAmount}: tổng invoice CAMPAIGN_INVOICE đã PAID (VND); 0 khi chưa nạp / campaign không tồn tại. */
-    public record CampaignFunding(UUID campaignId, long paidAmount) {
+    /**
+     * {@code paidAmount}: tổng invoice CAMPAIGN_INVOICE đã PAID (VND); {@code pendingAmount}: invoice PENDING có link còn
+     * hạn. 0 khi chưa nạp / campaign không tồn tại.
+     */
+    public record CampaignFundingResponse(UUID campaignId, long paidAmount, long pendingAmount) {
     }
 
     @GetMapping("/{id}/funding")
-    public CampaignFunding funding(@PathVariable UUID id,
+    public CampaignFundingResponse funding(@PathVariable UUID id,
                                    @RequestHeader(name = "X-Internal-Secret", required = false) String secret) {
         if (secret == null || !MessageDigest.isEqual(internalSecret, secret.getBytes(StandardCharsets.UTF_8))) {
             throw new OperationNotPermittedException("Invalid internal secret");
         }
-        return new CampaignFunding(id, useCase.paidCampaignFunding(id));
+        var f = useCase.campaignFunding(id);
+        return new CampaignFundingResponse(id, f.paidAmount(), f.pendingAmount());
     }
 }

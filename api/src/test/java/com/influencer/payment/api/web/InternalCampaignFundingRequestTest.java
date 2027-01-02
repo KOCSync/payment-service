@@ -51,7 +51,7 @@ class InternalCampaignFundingRequestTest {
     @BeforeEach
     void stub() {
         reset(payments);
-        when(payments.paidCampaignFunding(any())).thenReturn(300_000_000L);
+        when(payments.campaignFunding(any())).thenReturn(new PaymentUseCase.CampaignFunding(300_000_000L, 5_000L));
     }
 
     @Test
@@ -59,15 +59,17 @@ class InternalCampaignFundingRequestTest {
         mvc.perform(get(url(id)).header("X-Internal-Secret", INTERNAL_SECRET))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.campaignId").value(id.toString()))
-                .andExpect(jsonPath("$.paidAmount").value(300_000_000L));
-        verify(payments).paidCampaignFunding(id);
+                .andExpect(jsonPath("$.paidAmount").value(300_000_000L))
+                .andExpect(jsonPath("$.pendingAmount").value(5_000));
+        verify(payments).campaignFunding(id);
     }
 
     @Test
     void notFundedIsZero() throws Exception {
-        when(payments.paidCampaignFunding(any())).thenReturn(0L);
+        when(payments.campaignFunding(any())).thenReturn(new PaymentUseCase.CampaignFunding(0, 0));
         mvc.perform(get(url(id)).header("X-Internal-Secret", INTERNAL_SECRET))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.paidAmount").value(0));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.paidAmount").value(0))
+                .andExpect(jsonPath("$.pendingAmount").value(0));
     }
 
     @ParameterizedTest

@@ -34,8 +34,15 @@ public interface PaymentUseCase {
     Payment getInternal(UUID paymentId);
 
     /**
-     * API nội bộ: tổng số tiền Business đã nạp thành công (invoice CAMPAIGN_INVOICE ở trạng thái PAID) cho một campaign.
-     * campaign-service dùng để chặn giảm ngân sách khi đã nạp tiền. Chưa nạp → 0.
+     * API nội bộ: tiền Business đã nạp / đang nạp cho một campaign (invoice CAMPAIGN_INVOICE). campaign-service chặn
+     * giảm ngân sách khi {@code paidAmount + pendingAmount > 0}.
      */
-    long paidCampaignFunding(UUID campaignId);
+    CampaignFunding campaignFunding(UUID campaignId);
+
+    /**
+     * @param paidAmount    tổng invoice PAID
+     * @param pendingAmount tổng invoice PENDING có link còn hạn (Business có thể trả bất cứ lúc nào)
+     */
+    record CampaignFunding(long paidAmount, long pendingAmount) {
+    }
 }
