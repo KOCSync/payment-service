@@ -23,6 +23,12 @@ public interface PayoutUseCase {
     /** Mọi lệnh chi theo nguồn, mới nhất trước. */
     List<Payout> allBySource(String sourceType, java.util.Collection<String> sourceIds);
 
+    /**
+     * Mọi lệnh chi của một "họ" nguồn, mới nhất trước: sourceId = {@code baseId} hoặc {@code baseId + ":" + phần}
+     * (vd. hoàn tiền chia nhiều lệnh, mỗi phần một sourceId để chống chi trùng theo từng phần).
+     */
+    List<Payout> allBySourceFamily(String sourceType, String baseId);
+
     Payout get(UUID id);
 
     List<Payout> list(PayoutStatus status, int limit);

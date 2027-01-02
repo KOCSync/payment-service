@@ -32,6 +32,9 @@ public interface PayoutRepositoryPort {
     /** Mọi lệnh chi theo nguồn, mọi trạng thái, mới nhất trước. */
     List<Payout> findAllBySource(String sourceType, java.util.Collection<String> sourceIds);
 
+    /** Mọi lệnh chi có sourceId = {@code baseId} hoặc bắt đầu bằng {@code baseId + ":"}, mọi trạng thái, mới nhất trước. */
+    List<Payout> findAllBySourceFamily(String sourceType, String baseId);
+
     /** Thống kê (analytics): mọi lệnh chi của một KOC. */
     List<Payout> findByRecipientKoc(UUID kocId);
 }

@@ -52,11 +52,15 @@ public class CampaignSettlementController {
                 jwt.getTokenValue()));
     }
 
-    /** Chiến dịch kết thúc / huỷ: chuyển phần dư về tài khoản nhận hoàn tiền của doanh nghiệp. */
+    /**
+     * Chiến dịch kết thúc / huỷ: chuyển phần dư về tài khoản nhận hoàn tiền của doanh nghiệp, chia nhiều lệnh (mỗi
+     * lệnh ≤ hạn mức một lệnh chi). Trả về các lệnh vừa tạo.
+     */
     @PostMapping("/refund")
     @ResponseStatus(HttpStatus.CREATED)
-    public KocPayoutResponse refund(@PathVariable UUID campaignId, @AuthenticationPrincipal Jwt jwt) {
-        return KocPayoutResponse.of(useCase.refund(campaignId, CurrentActor.from(jwt), jwt.getTokenValue()));
+    public List<KocPayoutResponse> refund(@PathVariable UUID campaignId, @AuthenticationPrincipal Jwt jwt) {
+        return useCase.refund(campaignId, CurrentActor.from(jwt), jwt.getTokenValue()).stream()
+                .map(KocPayoutResponse::of).toList();
     }
 
     /**
@@ -90,13 +94,17 @@ public class CampaignSettlementController {
     public record SummaryResponse(UUID campaignId, Long budget, long paidAmount, long reservedAmount,
                                   long paidOutAmount, long platformFeeAmount, int platformFeePercent,
                                   PaymentResponse openInvoice, List<KocLineResponse> kocs, KocPayoutResponse refund,
-                                  long refundableAmount, boolean hasRefundAccount, String refundBlockReason) {
+                                  long refundableAmount, boolean hasRefundAccount, String refundBlockReason,
+                                  List<KocPayoutResponse> refunds, long refundedAmount, long refundingAmount,
+                                  long topUpAmount) {
         static SummaryResponse of(CampaignSettlementUseCase.Summary s) {
             return new SummaryResponse(s.campaignId(), s.budget(), s.paidAmount(), s.reservedAmount(),
                     s.paidOutAmount(), s.platformFeeAmount(), s.platformFeePercent(),
                     s.openInvoice() == null ? null : PaymentResponse.of(s.openInvoice()),
                     s.kocs().stream().map(KocLineResponse::of).toList(), KocPayoutResponse.of(s.refund()),
-                    s.refundableAmount(), s.hasRefundAccount(), s.refundBlockReason());
+                    s.refundableAmount(), s.hasRefundAccount(), s.refundBlockReason(),
+                    s.refunds().stream().map(KocPayoutResponse::of).toList(), s.refundedAmount(),
+                    s.refundingAmount(), s.topUpAmount());
         }
     }
 }

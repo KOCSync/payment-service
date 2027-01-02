@@ -351,6 +351,12 @@ class PayoutServiceTest {
         }
 
         @Override
+        public List<Payout> findAllBySourceFamily(String type, String base) {
+            return rows.values().stream().filter(p -> type.equals(p.getSourceType()) && p.getSourceId() != null
+                    && (p.getSourceId().equals(base) || p.getSourceId().startsWith(base + ":"))).toList();
+        }
+
+        @Override
         public List<Payout> findBySource(String type, java.util.Collection<String> ids, PayoutStatus status) {
             return rows.values().stream().filter(p -> type.equals(p.getSourceType()) && ids.contains(p.getSourceId())
                     && p.getStatus() == status).toList();

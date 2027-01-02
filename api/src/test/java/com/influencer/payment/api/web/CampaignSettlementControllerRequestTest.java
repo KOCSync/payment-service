@@ -76,7 +76,8 @@ class CampaignSettlementControllerRequestTest {
                 "Chiến dịch chưa kết thúc"));
         when(useCase.createInvoice(any(), any(), any())).thenReturn(payment(UUID.randomUUID(), PaymentStatus.PENDING));
         when(useCase.payKoc(any(), any(), any(), any())).thenReturn(payout(payoutId, PayoutStatus.PROCESSING));
-        when(useCase.refund(any(), any(), any())).thenReturn(payout(payoutId, PayoutStatus.PENDING));
+        when(useCase.refund(any(), any(), any())).thenReturn(List.of(payout(payoutId, PayoutStatus.PENDING),
+                payout(UUID.randomUUID(), PayoutStatus.PROCESSING)));
     }
 
     @Test
@@ -88,7 +89,10 @@ class CampaignSettlementControllerRequestTest {
                 .andExpect(jsonPath("$.kocs[0].netAmount").value(720000))
                 .andExpect(jsonPath("$.kocs[0].payout").doesNotExist())
                 .andExpect(jsonPath("$.openInvoice").doesNotExist())
-                .andExpect(jsonPath("$.refundBlockReason").value("Chiến dịch chưa kết thúc"));
+                .andExpect(jsonPath("$.refundBlockReason").value("Chiến dịch chưa kết thúc"))
+                .andExpect(jsonPath("$.refunds").isArray())
+                .andExpect(jsonPath("$.refundedAmount").value(0))
+                .andExpect(jsonPath("$.topUpAmount").value(0));
         ArgumentCaptor<Actor> actor = ArgumentCaptor.forClass(Actor.class);
         verify(useCase).summary(eq(campaignId), actor.capture(), eq("token"));
         assertThat(actor.getValue().businessProfileId()).isEqualTo(BUSINESS_PROFILE_ID);
@@ -114,7 +118,10 @@ class CampaignSettlementControllerRequestTest {
     @Test
     void refundHappy() throws Exception {
         mvc.perform(post(base() + "/refund").with(business()))
-                .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("PENDING"));
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].id").value(payoutId.toString()))
+                .andExpect(jsonPath("$[0].status").value("PENDING"))
+                .andExpect(jsonPath("$[1].status").value("PROCESSING"));
     }
 
     @Test

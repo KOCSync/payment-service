@@ -17,23 +17,31 @@ public interface CampaignSettlementUseCase {
     String INVOICE_REFERENCE = "CAMPAIGN_INVOICE";
     /** sourceType của lệnh chi cho KOC; sourceId = invitationId (mỗi lời mời chi một lần). */
     String PAYOUT_SOURCE = "CAMPAIGN_INVITATION";
-    /** sourceType của lệnh hoàn tiền dư cho doanh nghiệp; sourceId = campaignId (mỗi chiến dịch một lần). */
+    /**
+     * sourceType của lệnh hoàn tiền dư cho doanh nghiệp; sourceId = campaignId (phần 1) hoặc campaignId:n (phần n) —
+     * mỗi lệnh ≤ PAYOUT_MAX_AMOUNT.
+     */
     String REFUND_SOURCE = "CAMPAIGN_REFUND";
     /** Phí nền tảng (%) giữ lại trên mỗi khoản chi cho KOC; kinh phí chiến dịch vẫn trừ đủ khoản gốc. */
     int PLATFORM_FEE_PERCENT = 10;
 
     Summary summary(UUID campaignId, Actor actor, String bearerToken);
 
-    /** Tạo (hoặc dùng lại link còn hạn) invoice cho phần ngân sách chưa trả. */
+    /**
+     * Tạo (hoặc dùng lại link còn hạn) invoice cho phần ngân sách chưa trả. Chiến dịch đã huỷ: chỉ đúng phần còn thiếu
+     * để trả KOC theo nhiệm vụ đã hoàn thành ({@link Summary#topUpAmount()}).
+     */
     Payment createInvoice(UUID campaignId, Actor actor, String bearerToken);
 
     Payout payKoc(UUID campaignId, UUID invitationId, Actor actor, String bearerToken);
 
     /**
      * Chiến dịch đã kết thúc / huỷ: chuyển phần tiền đã nạp còn dư (sau mọi khoản chi KOC, tính cả phí) về tài khoản
-     * nhận hoàn tiền của doanh nghiệp. Mỗi chiến dịch một lệnh (chạy lại được khi lệnh trước thất bại).
+     * nhận hoàn tiền của doanh nghiệp. Mỗi lệnh chi tối đa {@code PAYOUT_MAX_AMOUNT} → chia đều thành
+     * {@code ceil(dư / max)} lệnh (sourceId = campaignId, campaignId:2, ...). Phần nào thất bại / bị trả lại thì bấm lại
+     * chỉ hoàn phần còn thiếu. Trả về các lệnh vừa tạo.
      */
-    Payout refund(UUID campaignId, Actor actor, String bearerToken);
+    List<Payout> refund(UUID campaignId, Actor actor, String bearerToken);
 
     /**
      * @param paidAmount     tổng các invoice đã PAID
@@ -41,13 +49,28 @@ public interface CampaignSettlementUseCase {
      * @param paidOutAmount     KOC đã thực nhận (lệnh chi thành công, sau phí)
      * @param platformFeeAmount phí nền tảng của các lệnh chi KOC chưa thất bại / huỷ
      * @param openInvoice       invoice PENDING còn hạn, null nếu không có
-     * @param refund            lệnh hoàn tiền gần nhất (null nếu chưa có)
+     * @param refund            lệnh hoàn tiền tiêu biểu: phần đang chuyển nếu có, ngược lại phần mới nhất (null nếu chưa có)
      * @param refundableAmount  số còn dư có thể hoàn cho doanh nghiệp lúc này
      * @param refundBlockReason null khi bấm hoàn tiền được
+     * @param refunds           mọi lệnh hoàn tiền (mọi phần, mọi lần thử), mới nhất trước
+     * @param refundedAmount    tổng đã hoàn thành công
+     * @param refundingAmount   tổng đang hoàn (PENDING / PROCESSING)
+     * @param topUpAmount       chiến dịch huỷ mà số đã nạp thiếu để trả KOC phần nhiệm vụ đã hoàn thành: số Business
+     *                          phải nạp thêm (0 khi đủ)
      */
+    @SuppressWarnings("java:S107")
     record Summary(UUID campaignId, Long budget, long paidAmount, long reservedAmount, long paidOutAmount,
                    long platformFeeAmount, int platformFeePercent, Payment openInvoice, List<KocLine> kocs,
-                   Payout refund, long refundableAmount, boolean hasRefundAccount, String refundBlockReason) {
+                   Payout refund, long refundableAmount, boolean hasRefundAccount, String refundBlockReason,
+                   List<Payout> refunds, long refundedAmount, long refundingAmount, long topUpAmount) {
+
+        public Summary(UUID campaignId, Long budget, long paidAmount, long reservedAmount, long paidOutAmount,
+                       long platformFeeAmount, int platformFeePercent, Payment openInvoice, List<KocLine> kocs,
+                       Payout refund, long refundableAmount, boolean hasRefundAccount, String refundBlockReason) {
+            this(campaignId, budget, paidAmount, reservedAmount, paidOutAmount, platformFeeAmount, platformFeePercent,
+                    openInvoice, kocs, refund, refundableAmount, hasRefundAccount, refundBlockReason,
+                    refund == null ? List.of() : List.of(refund), 0, 0, 0);
+        }
     }
 
     /**
