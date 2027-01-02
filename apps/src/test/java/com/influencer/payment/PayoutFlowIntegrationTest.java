@@ -168,7 +168,7 @@ class PayoutFlowIntegrationTest {
         nextState = "SUCCEEDED";
         String base = UUID.randomUUID().toString();
         String other = UUID.randomUUID().toString();
-        for (String sid : List.of(base, base + ":2", base + ":3", other + ":2", base + "x")) {
+        for (String sid : List.of(base, base + ":2", base + ":3", other + ":2", base + "x", base + "x:2")) {
             payoutUseCase.create(new com.influencer.payment.core.application.port.in.CreatePayoutCommand(30000,
                     "Chi KOC", "970415", "0123456789", List.of(), "CAMPAIGN_INVITATION", sid, null, 0), "test");
         }

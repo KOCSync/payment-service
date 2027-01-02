@@ -2136,6 +2136,53 @@ class CampaignSettlementServiceTest {
         assertThat(payOne(inv.id()).getAmount()).isEqualTo(27_000);
     }
 
+    @Test
+    void releasedPayoutWaitsWhileAnotherKocAwaitsWeights() {
+        paid(200_000);
+        var a = kocWithFailedPayout(PayoutStatus.FAILED, NOW.minus(UNCLAIMED_AFTER)); // 100.000, đã nhả
+        var b = accepted(50_000);
+        campaigns.tasks.put(b.workspaceId(), List.of(
+                new CampaignGatewayPort.TaskInfo("DONE", new java.math.BigDecimal("50"), null, null, false),
+                new CampaignGatewayPort.TaskInfo("DONE", new java.math.BigDecimal("40"), null, null, false)));
+        ended("COMPLETED", NOW.minus(Duration.ofDays(40)));
+        // b chờ chỉnh tỷ lệ (chưa biết số tiền) → a chưa được dùng tiền
+        assertThat(line(a.id()).blockReason()).isEqualTo(CampaignSettlementService.HELD_FOR_PENDING);
+        assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason()).contains("tổng tỷ lệ");
+        int finalized = campaigns.finalized.size();
+        assertThatThrownBy(() -> payOne(a.id())).hasMessage(CampaignSettlementService.HELD_FOR_PENDING);
+        assertThat(campaigns.finalized).hasSize(finalized);
+        // b chốt 100% → a chi được (200.000 − 50.000 ≥ 100.000)
+        campaigns.tasks.put(b.workspaceId(), List.of(
+                new CampaignGatewayPort.TaskInfo("DONE", new java.math.BigDecimal("60"), null, null, false),
+                new CampaignGatewayPort.TaskInfo("DONE", new java.math.BigDecimal("40"), null, null, false)));
+        assertThat(line(a.id()).payable()).isTrue();
+        assertThat(payOne(a.id()).getAmount()).isEqualTo(90_000);
+    }
+
+    @Test
+    void concurrentRequestCreatingSamePartIsRejectedAfterLock() {
+        paid(100_000);
+        var inv = accepted(30_000, "DONE");
+        // Request song song lưu lệnh cho đúng phần này ngay trước khi request này lấy khoá
+        paymentRepo.onLock = () -> payouts.create(new CreatePayoutCommand(27_000, "X", "970415", "0123456789",
+                List.of(), CampaignSettlementUseCase.PAYOUT_SOURCE, inv.id().toString(), inv.kocId(), 3_000), "other");
+        assertThatThrownBy(() -> payOne(inv.id())).isInstanceOf(InvalidPaymentStateException.class)
+                .hasMessageContaining("Đã có lệnh chi cho phần này");
+        assertThat(payouts.created).hasSize(1);
+        assertThat(service.summary(campaignId, business, TOKEN).reservedAmount()).isEqualTo(30_000);
+    }
+
+    @Test
+    void heldPartNotMatchingCurrentSplitIsNeverTopUpped() {
+        var inv = bigKoc();
+        // Dữ liệu lệch: phần 1 đã chi 50.000.000 (không khớp kế hoạch 3 × 40.000.000)
+        payouts.create(new CreatePayoutCommand(50_000_000, "X", "970415", "0123456789", List.of(),
+                CampaignSettlementUseCase.PAYOUT_SOURCE, inv.id().toString(), inv.kocId(), 0), "old");
+        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+                .hasMessageContaining("đã đổi so với các phần đã chi");
+        assertThat(payouts.created).hasSize(1);
+    }
+
     // ------------------------------------------------------------------ tổng phải trả KOC (chiến dịch đã dừng)
 
     @Test

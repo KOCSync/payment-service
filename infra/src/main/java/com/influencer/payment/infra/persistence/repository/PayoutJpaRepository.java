@@ -35,9 +35,12 @@ public interface PayoutJpaRepository extends JpaRepository<PayoutJpaEntity, UUID
     List<PayoutJpaEntity> findDue(@Param("attemptBefore") Instant attemptBefore,
                                   @Param("syncBefore") Instant syncBefore, Pageable page);
 
-    /** sourceId thuộc :ids, hoặc có dạng {@code id:n} với id thuộc :ids (phần của lệnh chia nhiều phần). */
-    String SOURCE_OR_PART = "(p.sourceId in :ids or (p.sourceId like '%:%'"
-            + " and substring(p.sourceId, 1, locate(':', p.sourceId) - 1) in :ids))";
+    /**
+     * sourceId thuộc :ids, hoặc có dạng {@code id:n} với id (UUID 36 ký tự) thuộc :ids — phần của lệnh chia nhiều phần.
+     * Dùng độ dài cố định để substring không bao giờ nhận độ dài âm (PostgreSQL không bảo đảm thứ tự điều kiện).
+     */
+    String SOURCE_OR_PART = "(p.sourceId in :ids or (locate(':', p.sourceId) = 37"
+            + " and substring(p.sourceId, 1, 36) in :ids))";
 
     /** sourceId thuộc {@code ids}, hoặc là phần {@code id:n} của một id trong {@code ids} (lệnh chia nhiều phần). */
     @Query("select p from PayoutJpaEntity p where p.sourceType = :type and p.status = :status and " + SOURCE_OR_PART)
