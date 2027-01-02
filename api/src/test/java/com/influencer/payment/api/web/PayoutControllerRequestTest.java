@@ -182,6 +182,12 @@ class PayoutControllerRequestTest {
         }
 
         @Test
+        void numericStringAmountStillAccepted() throws Exception {
+            // Chiều chuỗi → số giữ nguyên (không vỡ FE/mobile)
+            create(VALID.replace("100000", "\"100000\"")).andExpect(status().isCreated());
+        }
+
+        @Test
         void decimalAmountRejected() throws Exception {
             create(VALID.replace("100000", "100000.7")).andExpect(status().isBadRequest());
         }
@@ -404,7 +410,15 @@ class PayoutControllerRequestTest {
                 Arguments.of("recipientKocId là số", VALID.replace("\"33333333-3333-3333-3333-333333333333\"", "1")),
                 Arguments.of("category là chuỗi", VALID.replace("[\"koc_fee\"]", "\"koc_fee\"")),
                 Arguments.of("category là object", VALID.replace("[\"koc_fee\"]", "{}")),
-                Arguments.of("description là object", VALID.replace("\"Chi KOC task 1\"", "{}")));
+                Arguments.of("description là object", VALID.replace("\"Chi KOC task 1\"", "{}")),
+                // Số / boolean vào field String → 400, không ép thành chuỗi
+                Arguments.of("toBin là số", VALID.replace("\"970415\"", "970415")),
+                Arguments.of("toAccountNumber là số", VALID.replace("\"0123456789\"", "123456789")),
+                Arguments.of("description là số", VALID.replace("\"Chi KOC task 1\"", "12345")),
+                Arguments.of("description là boolean", VALID.replace("\"Chi KOC task 1\"", "true")),
+                Arguments.of("sourceId là số thập phân", VALID.replace("\"task-1\"", "1.5")),
+                Arguments.of("category có phần tử số", VALID.replace("[\"koc_fee\"]", "[123]")),
+                Arguments.of("category có phần tử boolean", VALID.replace("[\"koc_fee\"]", "[false]")));
     }
 
     static Stream<Arguments> badUuidPaths() {

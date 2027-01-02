@@ -263,6 +263,10 @@ class InternalPaymentAndStatsRequestTest {
                 Arguments.of("sourceIds là chuỗi", "{\"sourceType\":\"T\",\"sourceIds\":\"t1\"}", "REQ_002"),
                 Arguments.of("sourceIds là object", "{\"sourceType\":\"T\",\"sourceIds\":{}}", "REQ_002"),
                 Arguments.of("sourceType là mảng", "{\"sourceType\":[\"T\"],\"sourceIds\":[]}", "REQ_002"),
+                Arguments.of("sourceType là số", "{\"sourceType\":1,\"sourceIds\":[]}", "REQ_002"),
+                Arguments.of("sourceType là boolean", "{\"sourceType\":true,\"sourceIds\":[]}", "REQ_002"),
+                Arguments.of("phần tử là số", "{\"sourceType\":\"T\",\"sourceIds\":[123]}", "REQ_002"),
+                Arguments.of("phần tử là số thập phân", "{\"sourceType\":\"T\",\"sourceIds\":[1.5]}", "REQ_002"),
                 Arguments.of("JSON hỏng", "{\"sourceType\":\"T\",", "REQ_002"),
                 Arguments.of("body là mảng", "[]", "REQ_002"));
     }
