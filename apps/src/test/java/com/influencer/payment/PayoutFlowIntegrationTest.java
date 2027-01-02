@@ -163,6 +163,30 @@ class PayoutFlowIntegrationTest {
         assertThat(payoutUseCase.reconcileDue()).isGreaterThanOrEqualTo(0);
     }
 
+    @Test
+    void sourceLookupsIncludeSplitPartsOfTheAskedIdsOnly() throws Exception {
+        nextState = "SUCCEEDED";
+        String base = UUID.randomUUID().toString();
+        String other = UUID.randomUUID().toString();
+        for (String sid : List.of(base, base + ":2", base + ":3", other + ":2", base + "x")) {
+            payoutUseCase.create(new com.influencer.payment.core.application.port.in.CreatePayoutCommand(30000,
+                    "Chi KOC", "970415", "0123456789", List.of(), "CAMPAIGN_INVITATION", sid, null, 0), "test");
+        }
+        assertThat(payoutUseCase.allBySource("CAMPAIGN_INVITATION", List.of(base)))
+                .extracting(com.influencer.payment.core.domain.model.Payout::getSourceId)
+                .containsExactlyInAnyOrder(base, base + ":2", base + ":3");
+        assertThat(payoutUseCase.allBySource("CAMPAIGN_TASK", List.of(base))).isEmpty();
+        assertThat(payoutUseCase.succeededBySource("CAMPAIGN_INVITATION", List.of(base, other))).hasSize(4);
+
+        // Analytics: phần n trả về sourceId gốc để gom đúng theo id đã hỏi
+        mvc.perform(post("/api/v1/internal/stats/payouts/by-source").header("X-Internal-Secret", "test-internal-secret")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sourceType\":\"CAMPAIGN_INVITATION\",\"sourceIds\":[\"" + base + "\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(3))
+                .andExpect(jsonPath("$[?(@.sourceId != '" + base + "')]").isEmpty());
+    }
+
     // ------------------------------------------------------------------------------------------
 
     private static RequestPostProcessor role(String role) {

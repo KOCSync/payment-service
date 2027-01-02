@@ -54,6 +54,16 @@ public class InternalStatsController {
             return new PayoutStat(p.getId(), p.getSourceType(), p.getSourceId(), p.getRecipientKocId(),
                     p.getAmount(), p.getPlatformFee(), p.getStatus().name(), p.getCreatedAt(), p.getCompletedAt());
         }
+
+        /** {@code id:n} (phần n của lệnh chia nhiều phần) với id nằm trong {@code asked} → {@code id}. */
+        PayoutStat withBaseSource(java.util.Set<String> asked) {
+            int colon = sourceId == null ? -1 : sourceId.indexOf(':');
+            if (colon < 0 || asked.contains(sourceId) || !asked.contains(sourceId.substring(0, colon))) {
+                return this;
+            }
+            return new PayoutStat(id, sourceType, sourceId.substring(0, colon), recipientKocId, amount, platformFee,
+                    status, createdAt, completedAt);
+        }
     }
 
     /** Lệnh chi SUCCEEDED theo nguồn — analytics tính thực chi của campaign (CAMPAIGN_TASK + taskId). */
@@ -61,8 +71,10 @@ public class InternalStatsController {
     public List<PayoutStat> bySource(@Valid @RequestBody BySourceRequest request,
                                      @RequestHeader(name = "X-Internal-Secret", required = false) String secret) {
         check(secret);
+        // Lệnh chia nhiều phần (sourceId = id:n): trả về sourceId gốc để bên gọi gom theo đúng id đã hỏi.
+        java.util.Set<String> asked = java.util.Set.copyOf(request.sourceIds());
         return payouts.succeededBySource(request.sourceType(), request.sourceIds()).stream()
-                .map(PayoutStat::of).toList();
+                .map(PayoutStat::of).map(s -> s.withBaseSource(asked)).toList();
     }
 
     /** Mọi lệnh chi của KOC — analytics tính đã nhận / đang chờ / theo tháng. */

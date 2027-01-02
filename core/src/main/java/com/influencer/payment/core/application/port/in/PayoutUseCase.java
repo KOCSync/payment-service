@@ -20,7 +20,10 @@ public interface PayoutUseCase {
      */
     Payout create(CreatePayoutCommand command, String requestedBy, Runnable guardInTx);
 
-    /** Mọi lệnh chi theo nguồn, mới nhất trước. */
+    /**
+     * Mọi lệnh chi theo nguồn, mới nhất trước — gồm cả các phần của lệnh chia nhiều phần (sourceId =
+     * {@code id + ":" + n}, vd. chi KOC vượt hạn mức một lệnh).
+     */
     List<Payout> allBySource(String sourceType, java.util.Collection<String> sourceIds);
 
     /**
@@ -33,7 +36,10 @@ public interface PayoutUseCase {
 
     List<Payout> list(PayoutStatus status, int limit);
 
-    /** Analytics: lệnh chi SUCCEEDED theo nguồn (vd CAMPAIGN_TASK + taskId). Tối đa 5000 sourceId. */
+    /**
+     * Analytics: lệnh chi SUCCEEDED theo nguồn (vd CAMPAIGN_TASK + taskId), gồm cả các phần {@code id:n}. Tối đa 5000
+     * sourceId.
+     */
     List<Payout> succeededBySource(String sourceType, java.util.Collection<String> sourceIds);
 
     /** Analytics: mọi lệnh chi của KOC (analytics tự gom tổng / theo tháng). */

@@ -46,10 +46,10 @@ public class CampaignSettlementController {
 
     @PostMapping("/invitations/{invitationId}/payout")
     @ResponseStatus(HttpStatus.CREATED)
-    public KocPayoutResponse payKoc(@PathVariable UUID campaignId, @PathVariable UUID invitationId,
-                                    @AuthenticationPrincipal Jwt jwt) {
-        return KocPayoutResponse.of(useCase.payKoc(campaignId, invitationId, CurrentActor.from(jwt),
-                jwt.getTokenValue()));
+    public List<KocPayoutResponse> payKoc(@PathVariable UUID campaignId, @PathVariable UUID invitationId,
+                                          @AuthenticationPrincipal Jwt jwt) {
+        return useCase.payKoc(campaignId, invitationId, CurrentActor.from(jwt), jwt.getTokenValue()).stream()
+                .map(KocPayoutResponse::of).toList();
     }
 
     /**
@@ -77,16 +77,19 @@ public class CampaignSettlementController {
 
     /**
      * {@code amount}: số trừ vào kinh phí (theo task: offeredFee × Σ(% × điểm / 10)); {@code netAmount}: KOC thực
-     * nhận sau phí nền tảng {@code platformFee}.
+     * nhận sau phí nền tảng {@code platformFee}. {@code payouts}: lệnh gần nhất của từng phần (khoản vượt hạn mức một
+     * lệnh chia nhiều phần); {@code dueAmount}: phần còn phải chi; {@code released}: đã quá hạn giữ tiền cho KOC.
      */
     public record KocLineResponse(UUID invitationId, UUID kocId, long offeredFee, long amount, long platformFee,
                                   long netAmount, int taskTotal, int taskDone, boolean hasPayoutAccount,
                                   KocPayoutResponse payout, boolean payable, String blockReason,
-                                  boolean noPayout) {
+                                  boolean noPayout, List<KocPayoutResponse> payouts, long dueAmount,
+                                  boolean released) {
         static KocLineResponse of(CampaignSettlementUseCase.KocLine l) {
             return new KocLineResponse(l.invitationId(), l.kocId(), l.offeredFee(), l.amount(), l.platformFee(),
                     l.netAmount(), l.taskTotal(), l.taskDone(), l.hasPayoutAccount(), KocPayoutResponse.of(l.payout()),
-                    l.payable(), l.blockReason(), l.noPayout());
+                    l.payable(), l.blockReason(), l.noPayout(),
+                    l.payouts().stream().map(KocPayoutResponse::of).toList(), l.dueAmount(), l.released());
         }
     }
 
@@ -96,7 +99,7 @@ public class CampaignSettlementController {
                                   PaymentResponse openInvoice, List<KocLineResponse> kocs, KocPayoutResponse refund,
                                   long refundableAmount, boolean hasRefundAccount, String refundBlockReason,
                                   List<KocPayoutResponse> refunds, long refundedAmount, long refundingAmount,
-                                  long topUpAmount) {
+                                  long topUpAmount, long kocDueAmount) {
         static SummaryResponse of(CampaignSettlementUseCase.Summary s) {
             return new SummaryResponse(s.campaignId(), s.budget(), s.paidAmount(), s.reservedAmount(),
                     s.paidOutAmount(), s.platformFeeAmount(), s.platformFeePercent(),
@@ -104,7 +107,7 @@ public class CampaignSettlementController {
                     s.kocs().stream().map(KocLineResponse::of).toList(), KocPayoutResponse.of(s.refund()),
                     s.refundableAmount(), s.hasRefundAccount(), s.refundBlockReason(),
                     s.refunds().stream().map(KocPayoutResponse::of).toList(), s.refundedAmount(),
-                    s.refundingAmount(), s.topUpAmount());
+                    s.refundingAmount(), s.topUpAmount(), s.kocDueAmount());
         }
     }
 }

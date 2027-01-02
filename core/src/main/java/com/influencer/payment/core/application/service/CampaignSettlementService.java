@@ -30,12 +30,14 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 
 /**
@@ -76,7 +78,14 @@ import java.util.UUID;
  *   <li>Hoàn tiền chia thành {@code ceil(dư / PAYOUT_MAX_AMOUNT)} lệnh đều nhau (mỗi lệnh ≤ hạn mức một lệnh chi
  *       PayOS); phần thất bại / bị trả lại thì hoàn lại đúng phần còn thiếu.</li>
  *   <li>Lệnh chi KOC gần nhất FAILED / REVERSED, KOC đã khai tài khoản mà không có lệnh mới: quá
- *       {@code unclaimedAfter} kể từ MAX(lúc chiến dịch kết thúc, lúc lệnh đó thất bại) thì không còn giữ tiền cho KOC.</li>
+ *       {@code unclaimedAfter} kể từ MAX(lúc chiến dịch kết thúc, lúc lệnh đó thất bại) thì không còn giữ tiền cho KOC
+ *       (chia nhiều phần: xét trên các phần lỗi còn thiếu; CANCELLED không áp hạn này).</li>
+ *   <li>KOC thực nhận vượt {@code PAYOUT_MAX_AMOUNT} → chia {@code ceil(net / max)} lệnh đều nhau (sourceId =
+ *       invitationId, invitationId:2, ...; phí chia đều theo phần); phần nào thất bại / bị trả lại thì chi lại đúng phần
+ *       đó.</li>
+ *   <li>Khoản đã nhả (quá hạn giữ tiền, hoặc KOC khai tài khoản muộn sau khi Business đã hoàn) — kiểm theo đơn: tiền
+ *       còn lại sau khi trừ đã chi / đã và đang hoàn / nợ các KOC khác còn phủ khoản này thì vẫn chi được (không lấn
+ *       sang phần nợ KOC khác); không phủ mà đã có hoàn tiền → chặn "Khoản này đã hoàn cho Business".</li>
  * </ol>
  */
 public class CampaignSettlementService implements CampaignSettlementUseCase {
@@ -86,6 +95,8 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
             java.util.Arrays.stream(PayoutStatus.values()).filter(PayoutStatus::releasesFunds).toList());
 
     private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
+    /** Khoản KOC đã nhả (quá hạn giữ tiền) mà tiền đã hoàn cho Business. */
+    static final String REFUNDED_TO_BUSINESS = "Khoản này đã hoàn cho Business";
     private static final DateTimeFormatter VN_TIME = DateTimeFormatter.ofPattern("HH:mm dd/MM/yyyy")
             .withZone(ZoneId.of("Asia/Ho_Chi_Minh"));
 
@@ -99,7 +110,10 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
     private final String returnUrlTemplate;
     /** KOC thực nhận tối thiểu của một lệnh chi (= PAYOUT_MIN_AMOUNT của PayoutService). */
     private final long minPayoutAmount;
-    /** KOC thực nhận tối đa của một lệnh chi (= PAYOUT_MAX_AMOUNT). */
+    /**
+     * Hạn mức một lệnh chuyển PayOS (= PAYOUT_MAX_AMOUNT, so trên số tiền lệnh chuyển thực tế): chi KOC / hoàn tiền
+     * vượt mức thì chia nhiều lệnh đều nhau.
+     */
     private final long maxPayoutAmount;
     /** Sau khoảng này kể từ khi chiến dịch kết thúc, KOC chưa khai tài khoản nhận tiền không còn được giữ tiền. */
     private final Duration unclaimedAfter;
@@ -142,23 +156,35 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
     }
 
     private Summary summarize(CampaignInfo campaign, String bearerToken) {
+        return settle(campaign, campaigns.invitations(campaign.id(), bearerToken), bearerToken).summary();
+    }
+
+    /**
+     * Tính toàn bộ thanh toán của chiến dịch: dòng từng KOC, tiền đã trừ / còn nợ KOC / hoàn được, và (cho payKoc)
+     * khoản nào đã nhả cho Business.
+     */
+    @SuppressWarnings("java:S3776")
+    private Settlement settle(CampaignInfo campaign, List<InvitationInfo> all, String bearerToken) {
         UUID campaignId = campaign.id();
         List<Payment> invoices = paymentRepository.findByReference(INVOICE_REFERENCE, campaignId);
         long paid = paidAmount(invoices);
-        List<InvitationInfo> all = campaigns.invitations(campaignId, bearerToken);
         List<InvitationInfo> accepted = all.stream().filter(i -> settled(campaign, i)).toList();
-        Map<String, Payout> latest = latestPayoutBySource(ids(all));
+        Map<String, Map<Integer, Payout>> slotsByInvitation = latestPayoutSlots(ids(all));
 
         long reserved = 0;
+        long kocReserved = 0;
         long paidOut = 0;
         long fees = 0;
-        for (Payout p : latest.values()) {
-            if (!RELEASED.contains(p.getStatus())) {
-                reserved += p.budgetAmount();
-                fees += p.getPlatformFee();
-            }
-            if (p.getStatus() == PayoutStatus.SUCCEEDED) {
-                paidOut += p.getAmount();
+        for (Map<Integer, Payout> slots : slotsByInvitation.values()) {
+            for (Payout p : slots.values()) {
+                if (!RELEASED.contains(p.getStatus())) {
+                    reserved += p.budgetAmount();
+                    kocReserved += p.budgetAmount();
+                    fees += p.getPlatformFee();
+                }
+                if (p.getStatus() == PayoutStatus.SUCCEEDED) {
+                    paidOut += p.getAmount();
+                }
             }
         }
         List<Payout> refunds = payouts.allBySourceFamily(REFUND_SOURCE, campaignId.toString());
@@ -174,60 +200,122 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
                 }
             }
         }
+        // Đã (đang) hoàn cho Business: khoản KOC nào không còn tiền phủ thì tiền đó đã về Business.
+        boolean hasRefund = refunded + refunding > 0;
         Payout refund = representativeRefund(refunds);
-
-        List<KocLine> lines = new ArrayList<>();
-        int owed = 0;
-        int awaitingRating = 0;
-        int awaitingWeights = 0;
-        long owedAmount = 0;
         boolean unclaimedExpired = unclaimedExpired(campaign);
+
+        // Lượt 1: số tiền, phần còn phải chi, loại dòng của từng KOC.
+        List<Draft> drafts = new ArrayList<>();
+        long normalOwed = 0;
         for (InvitationInfo inv : accepted) {
             List<TaskInfo> tasks = tasksOf(inv, bearerToken);
-            int done = (int) tasks.stream().filter(TaskInfo::done).count();
             long amount = payoutAmount(campaign.taskWeighted(), inv.offeredFee(), tasks);
             long net = netAmount(amount);
             boolean hasAccount = accounts.find(inv.kocId()).isPresent();
-            Payout payout = latest.get(inv.id().toString());
+            Map<Integer, Payout> slots = slotsByInvitation.getOrDefault(inv.id().toString(), Map.of());
+            List<Part> plan = amount > 0 ? splitPayout(net, amount - net, maxPayoutAmount) : List.of();
+            List<Part> missing = plan.stream().filter(pt -> !holds(slots.get(pt.slot()))).toList();
+            long due = missing.stream().mapToLong(Part::budget).sum();
             // Không có khoản chi: nhiệm vụ chưa sẵn sàng, hoặc KOC thực nhận dưới mức tối thiểu.
             String noPayout = Optional.ofNullable(taskReason(campaign, tasks, amount)).orElse(belowMinimum(net));
-            String reason = Optional.ofNullable(blockReason(noPayout, amount, hasAccount, unclaimedExpired, payout,
-                    paid, paid - reserved)).orElse(aboveMaximum(net));
-            // Nhiệm vụ sẵn sàng (bỏ qua kiểm số tiền) mà KOC nhận dưới mức tối thiểu → chắc chắn không có khoản chi.
-            boolean noPayoutDue = taskReason(campaign, tasks, 1) == null && belowMinimum(net) != null;
-            boolean unpaid = payout == null || RELEASED.contains(payout.getStatus());
-            // Lệnh chi bị ngân hàng từ chối / trả lại mà quá hạn không có lệnh mới → thôi giữ tiền cho KOC.
-            boolean failedExpired = hasAccount && unpaid && failedPayoutExpired(campaign, payout);
-            if (failedExpired && noPayout == null) {
+            // Lệnh chi (các phần còn thiếu) bị ngân hàng từ chối / trả lại mà quá hạn không có lệnh mới → thôi giữ.
+            boolean failedExpired = hasAccount && due > 0 && noPayout == null
+                    && missing.stream().allMatch(pt -> failedPayoutExpired(campaign, slots.get(pt.slot())));
+            boolean noAccountReleased = !hasAccount && unclaimedExpired && due > 0 && noPayout == null;
+            // Chưa có phần nào giữ tiền (chưa chi / mọi phần lỗi), hoặc còn phần phải chi.
+            boolean unpaid = due > 0 || slots.values().stream().noneMatch(CampaignSettlementService::holds);
+            // KOC khai tài khoản sau hạn giữ tiền mà Business đã hoàn: chỉ trả nếu tiền còn (xét ở lượt 2).
+            boolean late = hasRefund && hasAccount && unclaimedExpired && due > 0 && noPayout == null
+                    && !failedExpired;
+            Draft d = new Draft(inv, tasks, amount, net, hasAccount, slots, due, unpaid, noPayout, failedExpired,
+                    noAccountReleased, late, unclaimedExpired);
+            drafts.add(d);
+            if (d.keep() && noPayout == null && !late) {
+                normalOwed += due;
+            }
+        }
+
+        // Lượt 2: tiền còn lại sau khi trừ đã chi / đã hoàn / nợ KOC thường → phủ khoản đã nhả nào được.
+        long remaining = paid - reserved - normalOwed;
+        Map<UUID, Long> owed = new LinkedHashMap<>();
+        Set<UUID> guarded = new java.util.HashSet<>();
+        Set<UUID> refundedAway = new java.util.HashSet<>();
+        Map<UUID, Long> available = new HashMap<>();
+        for (Draft d : drafts) {
+            UUID id = d.inv().id();
+            if (d.late()) {
+                guarded.add(id);
+                available.put(id, remaining);
+                if (d.due() <= remaining) {
+                    remaining -= d.due();
+                    owed.put(id, d.due());
+                } else {
+                    refundedAway.add(id);
+                }
+            } else if (d.keep() && d.noPayout() == null) {
+                owed.put(id, d.due());
+            }
+        }
+        for (Draft d : drafts) {
+            UUID id = d.inv().id();
+            if (d.failedExpired() || d.noAccountReleased()) {
+                guarded.add(id);
+                available.put(id, remaining);
+                if (d.due() > remaining && hasRefund) {
+                    refundedAway.add(id);
+                }
+            }
+        }
+
+        List<KocLine> lines = new ArrayList<>();
+        int awaitingRating = 0;
+        int awaitingWeights = 0;
+        long owedAmount = owed.values().stream().mapToLong(Long::longValue).sum();
+        for (Draft d : drafts) {
+            UUID id = d.inv().id();
+            List<TaskInfo> tasks = d.tasks();
+            long avail = available.getOrDefault(id, paid - reserved);
+            String reason = blockReason(d.noPayout(), d.due(), d.hasAccount(), unclaimedExpired, d.slots(), paid,
+                    avail);
+            if (refundedAway.contains(id)) {
+                reason = d.hasAccount() ? REFUNDED_TO_BUSINESS : REFUNDED_TO_BUSINESS + " — KOC chưa khai báo tài khoản"
+                        + " nhận tiền quá " + humanize(unclaimedAfter) + " sau khi chiến dịch kết thúc";
+            } else if (d.failedExpired() && reason != null && d.due() > avail) {
                 reason = "Chi bị trả lại, quá hạn " + humanize(unclaimedAfter) + " — đã nhả tiền cho Business";
             }
-            // chưa khai tài khoản quá hạn / chi lỗi quá hạn thì thôi giữ
-            boolean keep = unpaid && (hasAccount || !unclaimedExpired) && !failedExpired;
-            if (noPayout == null && keep) {
-                owed++; // KOC đủ điều kiện nhận tiền mà chưa được trả
-                owedAmount += amount;
-            } else if (keep && ended(campaign) && campaign.taskWeighted()
+            // Nhiệm vụ sẵn sàng (bỏ qua kiểm số tiền) mà KOC nhận dưới mức tối thiểu → chắc chắn không có khoản chi.
+            boolean noPayoutDue = taskReason(campaign, tasks, 1) == null && belowMinimum(d.net()) != null;
+            if (d.keep() && d.noPayout() != null && ended(campaign) && campaign.taskWeighted()
                     && unratedReason(campaign, tasks) != null) {
                 // Chiến dịch đã kết thúc nhưng task DONE còn chờ chấm điểm / % KPI (trong thời gian chờ số đo): chưa
                 // biết số tiền → vẫn giữ tiền, không để Business hoàn trước rồi KOC hết kinh phí.
                 awaitingRating++;
-            } else if (keep && "COMPLETED".equalsIgnoreCase(campaign.status()) && weightsPending(campaign, tasks)) {
+            } else if (d.keep() && d.noPayout() != null && "COMPLETED".equalsIgnoreCase(campaign.status())
+                    && weightsPending(campaign, tasks)) {
                 // Tổng tỷ lệ ≠ 100% sau khi kết thúc: Business vẫn chỉnh được tỷ lệ → giữ tiền, không để hạ tỷ lệ
                 // rồi hoàn hết.
                 awaitingWeights++;
             }
-            lines.add(new KocLine(inv.id(), inv.kocId(), inv.offeredFee(), amount, amount - net, net, tasks.size(),
-                    done, hasAccount, payout, reason == null, reason, noPayoutDue));
+            boolean released = d.failedExpired() || d.noAccountReleased() || refundedAway.contains(id);
+            List<Payout> parts = List.copyOf(d.slots().values());
+            lines.add(new KocLine(id, d.inv().kocId(), d.inv().offeredFee(), d.amount(), d.amount() - d.net(),
+                    d.net(), tasks.size(), (int) tasks.stream().filter(TaskInfo::done).count(), d.hasAccount(),
+                    representative(d.slots(), d.due()), reason == null, reason, noPayoutDue, parts, d.due(),
+                    released));
         }
         long refundable = Math.max(0, paid - reserved);
         boolean hasRefundAccount = businessAccounts.findByBusinessId(campaign.businessId()).isPresent();
-        String refundReason = refundBlockReason(campaign, lines, owed, awaitingRating, awaitingWeights, refunding,
-                refunded, refundable, hasRefundAccount);
+        String refundReason = refundBlockReason(campaign, lines, owed.size(), awaitingRating, awaitingWeights,
+                refunding, refunded, refundable, hasRefundAccount);
         // Chiến dịch huỷ / dừng: phải trả KOC phần đã làm — thiếu bao nhiêu thì Business nạp thêm đúng bấy nhiêu.
         long topUp = cancelled(campaign) ? Math.max(0, reserved + owedAmount - paid) : 0;
-        return new Summary(campaignId, campaign.budget(), paid, reserved, paidOut, fees, PLATFORM_FEE_PERCENT,
-                openInvoice(invoices), lines, refund, refundable, hasRefundAccount, refundReason, refunds, refunded,
-                refunding, topUp);
+        Summary summary = new Summary(campaignId, campaign.budget(), paid, reserved, paidOut, fees,
+                PLATFORM_FEE_PERCENT, openInvoice(invoices), lines, refund, refundable, hasRefundAccount, refundReason,
+                refunds, refunded, refunding, topUp, kocReserved + owedAmount);
+        Map<UUID, Draft> byId = new HashMap<>();
+        drafts.forEach(d -> byId.put(d.inv().id(), d));
+        return new Settlement(summary, byId, owed, guarded, refundedAway, hasRefund);
     }
 
     @Override
@@ -266,7 +354,7 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
     }
 
     @Override
-    public Payout payKoc(UUID campaignId, UUID invitationId, Actor actor, String bearerToken) {
+    public List<Payout> payKoc(UUID campaignId, UUID invitationId, Actor actor, String bearerToken) {
         CampaignInfo campaign = requireOwnCampaign(campaignId, actor, bearerToken);
         boolean weighted = campaign.taskWeighted();
         List<InvitationInfo> all = campaigns.invitations(campaignId, bearerToken);
@@ -281,23 +369,57 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
                 .orElseThrow(() -> new InvalidPaymentStateException("KOC chưa khai báo tài khoản nhận tiền"));
         List<String> campaignSources = ids(all);
 
-        // Kiểm tiền trước khi chốt: không khoá tỷ lệ / điểm khi chắc chắn chưa chi được.
+        // Kiểm theo đơn trước khi chốt: khoản đã nhả mà tiền đã hoàn cho Business → chặn; còn tiền thì chỉ được dùng
+        // phần không nợ KOC khác. Không khoá tỷ lệ / điểm khi chắc chắn chưa chi được.
+        Settlement s = settle(campaign, all, bearerToken);
+        Draft line = s.drafts().get(invitationId);
+        if (line.due() <= 0) {
+            throw new InvalidPaymentStateException(line.slots().values().stream()
+                    .anyMatch(p -> holds(p) && p.getStatus() != PayoutStatus.SUCCEEDED)
+                    ? "Đang chuyển tiền cho KOC này" : "KOC đã được thanh toán");
+        }
+        if (s.refundedAway().contains(invitationId)) {
+            throw new InvalidPaymentStateException(REFUNDED_TO_BUSINESS);
+        }
+        boolean guarded = s.guarded().contains(invitationId);
+        long owedOthers = guarded ? s.owed().entrySet().stream().filter(e -> !e.getKey().equals(invitationId))
+                .mapToLong(Map.Entry::getValue).sum() : 0;
+        boolean refundedAway = guarded && s.hasRefund();
         long paidBefore = paidAmount(paymentRepository.findByReference(INVOICE_REFERENCE, campaignId));
-        requireFunds(paidBefore, reserved(campaignId, campaignSources),
-                payoutAmount(weighted, inv.offeredFee(), tasks));
+        requireFunds(paidBefore, reserved(campaignId, campaignSources), owedOthers, line.due(), refundedAway);
         campaigns.finalizeScores(inv.workspaceId(), bearerToken);
         tasks = tasksOf(inv, bearerToken); // đọc lại bản đã chốt
         requirePayable(campaign, tasks, payoutAmount(weighted, inv.offeredFee(), tasks));
-        // Kinh phí trừ đủ khoản gốc; KOC nhận phần sau phí nền tảng.
+        // Kinh phí trừ đủ khoản gốc; KOC nhận phần sau phí nền tảng. Vượt hạn mức một lệnh → chia nhiều phần, chỉ tạo
+        // các phần chưa giữ tiền (chưa tạo / thất bại / bị trả lại).
         long amount = payoutAmount(weighted, inv.offeredFee(), tasks);
         long net = netAmount(amount);
-        CreatePayoutCommand command = new CreatePayoutCommand(net, payoutDescription(invitationId),
-                account.bankBin(), account.accountNumber(), List.of("koc_campaign_fee"), PAYOUT_SOURCE,
-                invitationId.toString(), inv.kocId(), amount - net);
-        return payouts.create(command, "business:" + actor.userId(), () -> {
-            long paid = paidAmount(paymentRepository.lockPaidByReference(INVOICE_REFERENCE, campaignId));
-            requireFunds(paid, reserved(campaignId, campaignSources), amount);
-        });
+        List<Part> parts = splitPayout(net, amount - net, maxPayoutAmount).stream()
+                .filter(pt -> !holds(line.slots().get(pt.slot()))).toList();
+        long rest = parts.stream().mapToLong(Part::budget).sum();
+        List<Payout> created = new ArrayList<>();
+        for (Part part : parts) {
+            long expectedRest = rest; // phần này + các phần sau
+            CreatePayoutCommand command = new CreatePayoutCommand(part.net(),
+                    payoutDescription(invitationId, part.slot()), account.bankBin(), account.accountNumber(),
+                    List.of("koc_campaign_fee"), PAYOUT_SOURCE, partSourceId(invitationId.toString(), part.slot()),
+                    inv.kocId(), part.fee());
+            try {
+                created.add(payouts.create(command, "business:" + actor.userId(), () -> {
+                    long paid = paidAmount(paymentRepository.lockPaidByReference(INVOICE_REFERENCE, campaignId));
+                    requireFunds(paid, reserved(campaignId, campaignSources), owedOthers, expectedRest,
+                            refundedAway);
+                }));
+            } catch (InvalidPaymentStateException e) {
+                if (created.isEmpty()) {
+                    throw e;
+                }
+                // Số dư đổi giữa chừng: dừng, phần còn lại hiện ở summary để Business bấm chi tiếp.
+                break;
+            }
+            rest -= part.budget();
+        }
+        return created;
     }
 
     @Override
@@ -367,7 +489,54 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
 
     /** Phần 1 giữ sourceId = campaignId (tương thích lệnh hoàn cũ), phần n ≥ 2 = campaignId:n. */
     static String refundSourceId(UUID campaignId, int slot) {
-        return slot <= 1 ? campaignId.toString() : campaignId + ":" + slot;
+        return partSourceId(campaignId.toString(), slot);
+    }
+
+    /** sourceId của phần {@code slot}: phần 1 = {@code baseId} (tương thích lệnh một phần cũ), phần n ≥ 2 = baseId:n. */
+    static String partSourceId(String baseId, int slot) {
+        return slot <= 1 ? baseId : baseId + ":" + slot;
+    }
+
+    /**
+     * Chia khoản chi KOC (KOC thực nhận {@code net}, phí {@code fee}) thành các phần như hoàn tiền: net chia
+     * {@link #splitRefund(long, long)} theo hạn mức một lệnh {@code max}; phí chia đều cùng số phần (chênh tối đa 1đ) →
+     * tổng net / phí / kinh phí bằng đúng khoản gốc. Phần i có slot i + 1.
+     */
+    static List<Part> splitPayout(long net, long fee, long max) {
+        List<Long> nets = splitRefund(net, max);
+        int count = nets.size();
+        List<Part> parts = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            long feePart = fee / count + (i < fee % count ? 1 : 0);
+            parts.add(new Part(i + 1, nets.get(i), feePart));
+        }
+        return parts;
+    }
+
+    /** Một phần của khoản chi KOC: KOC nhận {@code net}, phí {@code fee}; kinh phí trừ {@code net + fee}. */
+    record Part(int slot, long net, long fee) {
+        long budget() {
+            return net + fee;
+        }
+    }
+
+    /** Dòng KOC đang tính (lượt 1 của {@link #settle}). */
+    private record Draft(InvitationInfo inv, List<TaskInfo> tasks, long amount, long net, boolean hasAccount,
+                         Map<Integer, Payout> slots, long due, boolean unpaid, String noPayout,
+                         boolean failedExpired, boolean noAccountReleased, boolean late, boolean unclaimedExpired) {
+        /** Còn giữ tiền cho KOC: chưa chi đủ, và chưa quá hạn (chưa khai tài khoản / chi lỗi quá hạn). */
+        boolean keep() {
+            return unpaid && (hasAccount || !unclaimedExpired) && !failedExpired;
+        }
+    }
+
+    /**
+     * @param owed         khoản còn nợ KOC (gồm KOC khai tài khoản muộn mà tiền còn phủ), theo lời mời
+     * @param guarded      khoản đã nhả / khai muộn: chỉ chi được phần tiền không nợ KOC khác
+     * @param refundedAway khoản đã nhả mà tiền đã hoàn cho Business
+     */
+    private record Settlement(Summary summary, Map<UUID, Draft> drafts, Map<UUID, Long> owed, Set<UUID> guarded,
+                              Set<UUID> refundedAway, boolean hasRefund) {
     }
 
     /** KOC thực nhận sau phí nền tảng, làm tròn xuống đồng (phần lẻ thuộc phí). */
@@ -456,8 +625,8 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
         if (!ended(campaign)) {
             return "Chỉ hoàn tiền dư khi chiến dịch đã kết thúc hoặc đã huỷ";
         }
-        if (lines.stream().anyMatch(l -> l.payout() != null && !RELEASED.contains(l.payout().getStatus())
-                && l.payout().getStatus() != PayoutStatus.SUCCEEDED)) {
+        if (lines.stream().flatMap(l -> l.payouts().stream())
+                .anyMatch(p -> holds(p) && p.getStatus() != PayoutStatus.SUCCEEDED)) {
             return "Còn khoản chi cho KOC đang chuyển";
         }
         if (owed > 0) {
@@ -502,6 +671,23 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
         return !clock.instant().isBefore(from.plus(unclaimedAfter));
     }
 
+    /**
+     * {@code owedOthers}: phần nợ KOC khác mà khoản đã nhả không được lấn sang; {@code refundedAway}: đã có hoàn tiền
+     * cho Business → thiếu tiền nghĩa là khoản này đã về Business.
+     */
+    private static void requireFunds(long paid, long reserved, long owedOthers, long amount, boolean refundedAway) {
+        if (reserved + owedOthers + amount <= paid) {
+            return;
+        }
+        if (refundedAway) {
+            throw new InvalidPaymentStateException(REFUNDED_TO_BUSINESS);
+        }
+        if (owedOthers > 0 && reserved + amount <= paid) {
+            throw new InvalidPaymentStateException("Số tiền còn lại đang giữ để trả các KOC khác — không đủ trả khoản này");
+        }
+        requireFunds(paid, reserved, amount);
+    }
+
     private static void requireFunds(long paid, long reserved, long amount) {
         if (reserved + amount > paid) {
             throw new InvalidPaymentStateException(paid == 0
@@ -513,8 +699,7 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
     /** Nhiệm vụ sẵn sàng và KOC thực nhận đạt mức chi tối thiểu; ngược lại không có khoản chi. */
     private void requirePayable(CampaignInfo campaign, List<TaskInfo> tasks, long amount) {
         String reason = Optional.ofNullable(taskReason(campaign, tasks, amount))
-                .or(() -> Optional.ofNullable(belowMinimum(netAmount(amount))))
-                .orElse(aboveMaximum(netAmount(amount)));
+                .orElse(belowMinimum(netAmount(amount)));
         if (reason != null) {
             throw new InvalidPaymentStateException(reason);
         }
@@ -524,12 +709,6 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
     private String belowMinimum(long net) {
         return net >= minPayoutAmount ? null
                 : "KOC thực nhận " + net + "đ, dưới mức chi tối thiểu " + minPayoutAmount + "đ — không có khoản chi";
-    }
-
-    /** KOC thực nhận vượt mức tối đa một lệnh chi (PAYOUT_MAX_AMOUNT): chặn trước khi chốt điểm; null khi đủ. */
-    private String aboveMaximum(long net) {
-        return net <= maxPayoutAmount ? null
-                : "KOC thực nhận " + net + "đ, vượt mức tối đa một lệnh chi " + maxPayoutAmount + "đ";
     }
 
     /** Chiến dịch đã kết thúc / huỷ quá {@code unclaimedAfter}; không biết lúc kết thúc thì coi như chưa quá hạn. */
@@ -689,16 +868,50 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
         return invitations.stream().map(i -> i.id().toString()).toList();
     }
 
-    private Map<String, Payout> latestPayoutBySource(List<String> sourceIds) {
-        Map<String, Payout> latest = new LinkedHashMap<>();
-        // allBySource trả mới nhất trước → giữ bản đầu tiên, nhưng ưu tiên lệnh chi còn giữ tiền.
+    /**
+     * Lệnh chi gần nhất của từng phần, theo lời mời: sourceId = invitationId (phần 1) hoặc invitationId:n (phần n).
+     * allBySource trả mới nhất trước → giữ bản đầu tiên, nhưng ưu tiên lệnh chi còn giữ tiền.
+     */
+    private Map<String, Map<Integer, Payout>> latestPayoutSlots(List<String> sourceIds) {
+        Map<String, Map<Integer, Payout>> latest = new LinkedHashMap<>();
         for (Payout p : payouts.allBySource(PAYOUT_SOURCE, sourceIds)) {
-            Payout cur = latest.get(p.getSourceId());
+            String sid = p.getSourceId();
+            int colon = sid == null ? -1 : sid.indexOf(':');
+            String base = colon < 0 ? sid : sid.substring(0, colon);
+            int slot;
+            try {
+                slot = colon < 0 ? 1 : Integer.parseInt(sid.substring(colon + 1));
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            if (base == null || slot < 1) {
+                continue;
+            }
+            Map<Integer, Payout> slots = latest.computeIfAbsent(base, k -> new TreeMap<>());
+            Payout cur = slots.get(slot);
             if (cur == null || (RELEASED.contains(cur.getStatus()) && !RELEASED.contains(p.getStatus()))) {
-                latest.put(p.getSourceId(), p);
+                slots.put(slot, p);
             }
         }
         return latest;
+    }
+
+    /** Lệnh chi còn giữ tiền (đã chi / đang chuyển). */
+    private static boolean holds(Payout p) {
+        return p != null && !RELEASED.contains(p.getStatus());
+    }
+
+    /**
+     * Lệnh chi tiêu biểu của dòng KOC: còn phần phải chi → phần lỗi đầu tiên (null nếu chưa chi lần nào); ngược lại
+     * phần đang chuyển, rồi phần đã chi.
+     */
+    private static Payout representative(Map<Integer, Payout> slots, long due) {
+        if (due > 0) {
+            return slots.values().stream().filter(p -> RELEASED.contains(p.getStatus())).findFirst().orElse(null);
+        }
+        return slots.values().stream().filter(p -> holds(p) && p.getStatus() != PayoutStatus.SUCCEEDED).findFirst()
+                .or(() -> slots.values().stream().filter(CampaignSettlementService::holds).findFirst())
+                .orElse(slots.values().stream().findFirst().orElse(null));
     }
 
     private static long paidAmount(List<Payment> invoices) {
@@ -713,10 +926,13 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
                 .findFirst().orElse(null);
     }
 
+    @SuppressWarnings("java:S107")
     private String blockReason(String noPayoutReason, long amount, boolean hasAccount, boolean unclaimedExpired,
-                               Payout payout, long paid, long available) {
-        if (payout != null && !RELEASED.contains(payout.getStatus())) {
-            return payout.getStatus() == PayoutStatus.SUCCEEDED ? "Đã thanh toán" : "Đang chuyển tiền";
+                               Map<Integer, Payout> slots, long paid, long available) {
+        // amount = phần còn phải chi; 0 mà đã có phần giữ tiền → mọi phần đã chi / đang chuyển.
+        if (amount <= 0 && slots.values().stream().anyMatch(CampaignSettlementService::holds)) {
+            return slots.values().stream().allMatch(p -> p.getStatus() == PayoutStatus.SUCCEEDED)
+                    ? "Đã thanh toán" : "Đang chuyển tiền";
         }
         if (noPayoutReason != null) {
             return noPayoutReason;
@@ -765,7 +981,9 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
         return text.length() > 25 ? text.substring(0, 25) : text;
     }
 
-    private static String payoutDescription(UUID invitationId) {
-        return "KOCSYNC " + invitationId.toString().replace("-", "").substring(0, 12).toUpperCase();
+    /** PayOS: tối đa 25 ký tự không dấu; phần n ≥ 2 thêm " Pn". */
+    private static String payoutDescription(UUID invitationId, int slot) {
+        String text = "KOCSYNC " + invitationId.toString().replace("-", "").substring(0, 12).toUpperCase();
+        return slot <= 1 ? text : text + " P" + slot;
     }
 }

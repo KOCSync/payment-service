@@ -241,6 +241,26 @@ class PayoutControllerRequestTest {
     }
 
     @Nested
+    class Cancel {
+
+        @Test
+        void cancelIsAlways409AndNeverTouchesUseCase() throws Exception {
+            // Lệnh đã gửi payOS thì không huỷ được; lệnh chưa gửi do job tự gửi lại / tự đánh dấu FAILED.
+            mvc.perform(post(BASE + "/" + payoutId + "/cancel").with(admin()))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("PAY_002"))
+                    .andExpect(jsonPath("$.message").value("Lệnh đã gửi payOS, không huỷ được"));
+            verifyNoInteractions(useCase);
+        }
+
+        @Test
+        void cancelNeedsAdmin() throws Exception {
+            mvc.perform(post(BASE + "/" + payoutId + "/cancel")).andExpect(status().isUnauthorized());
+            mvc.perform(post(BASE + "/" + payoutId + "/cancel").with(business())).andExpect(status().isForbidden());
+        }
+    }
+
+    @Nested
     class ListAndRead {
 
         @Test

@@ -75,7 +75,8 @@ class CampaignSettlementControllerRequestTest {
                 5_000_000L, 5_000_000L, 800_000L, 0L, 80_000L, 10, null, List.of(line), null, 4_200_000L, false,
                 "Chiến dịch chưa kết thúc"));
         when(useCase.createInvoice(any(), any(), any())).thenReturn(payment(UUID.randomUUID(), PaymentStatus.PENDING));
-        when(useCase.payKoc(any(), any(), any(), any())).thenReturn(payout(payoutId, PayoutStatus.PROCESSING));
+        when(useCase.payKoc(any(), any(), any(), any())).thenReturn(List.of(payout(payoutId, PayoutStatus.PROCESSING),
+                payout(UUID.randomUUID(), PayoutStatus.PENDING)));
         when(useCase.refund(any(), any(), any())).thenReturn(List.of(payout(payoutId, PayoutStatus.PENDING),
                 payout(UUID.randomUUID(), PayoutStatus.PROCESSING)));
     }
@@ -92,7 +93,11 @@ class CampaignSettlementControllerRequestTest {
                 .andExpect(jsonPath("$.refundBlockReason").value("Chiến dịch chưa kết thúc"))
                 .andExpect(jsonPath("$.refunds").isArray())
                 .andExpect(jsonPath("$.refundedAmount").value(0))
-                .andExpect(jsonPath("$.topUpAmount").value(0));
+                .andExpect(jsonPath("$.topUpAmount").value(0))
+                .andExpect(jsonPath("$.kocDueAmount").value(0))
+                .andExpect(jsonPath("$.kocs[0].payouts").isArray())
+                .andExpect(jsonPath("$.kocs[0].dueAmount").value(800000))
+                .andExpect(jsonPath("$.kocs[0].released").value(false));
         ArgumentCaptor<Actor> actor = ArgumentCaptor.forClass(Actor.class);
         verify(useCase).summary(eq(campaignId), actor.capture(), eq("token"));
         assertThat(actor.getValue().businessProfileId()).isEqualTo(BUSINESS_PROFILE_ID);
@@ -109,9 +114,11 @@ class CampaignSettlementControllerRequestTest {
     void payKocHappy() throws Exception {
         mvc.perform(post(base() + "/invitations/" + invitationId + "/payout").with(business()))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.id").value(payoutId.toString()))
-                .andExpect(jsonPath("$.status").value("PROCESSING"))
-                .andExpect(jsonPath("$.toAccountNumber").doesNotExist());
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].id").value(payoutId.toString()))
+                .andExpect(jsonPath("$[0].status").value("PROCESSING"))
+                .andExpect(jsonPath("$[1].status").value("PENDING"))
+                .andExpect(jsonPath("$[0].toAccountNumber").doesNotExist());
         verify(useCase).payKoc(eq(campaignId), eq(invitationId), any(), eq("token"));
     }
 
