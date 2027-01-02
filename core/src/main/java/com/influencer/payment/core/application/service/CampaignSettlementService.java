@@ -255,6 +255,10 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
         if (open != null && open.getAmount() == due) {
             return open;
         }
+        if (open != null && cancelled(campaign)) {
+            // Link nạp theo ngân sách tạo trước khi dừng còn hạn: huỷ để Business không trả nhầm số cũ (chỉ nạp phần thiếu).
+            payments.cancel(open.getId(), "Chiến dịch đã dừng — thay bằng hoá đơn nạp phần thiếu", actor);
+        }
         String returnUrl = returnUrlTemplate == null || returnUrlTemplate.isBlank() ? null
                 : returnUrlTemplate.replace("{campaignId}", campaignId.toString());
         return payments.create(new CreatePaymentCommand(due, invoiceDescription(campaign), INVOICE_REFERENCE,
@@ -330,11 +334,11 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
                         throw new InvalidPaymentStateException("Số dư chiến dịch vừa thay đổi — tải lại rồi thử lại");
                     }
                 }));
-            } catch (RuntimeException e) {
+            } catch (InvalidPaymentStateException e) {
                 if (created.isEmpty()) {
                     throw e;
                 }
-                // Đã tạo được một số phần: dừng, phần còn lại hiện ở summary để Business bấm hoàn tiếp.
+                // Số dư đổi giữa chừng (guard): dừng, phần còn lại hiện ở summary để Business bấm hoàn tiếp.
                 break;
             }
             rest -= part;
@@ -388,14 +392,16 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
                 return !tasks.isEmpty() && tasks.stream().allMatch(TaskInfo::done) ? offeredFee : 0;
             }
             BigDecimal done = tasks.stream().filter(TaskInfo::done).map(TaskInfo::weightPercent)
-                    .filter(Objects::nonNull).reduce(BigDecimal.ZERO, BigDecimal::add);
+                    .filter(Objects::nonNull).reduce(BigDecimal.ZERO, BigDecimal::add)
+                    .min(HUNDRED); // phòng dữ liệu lỗi: không bao giờ chi quá thù lao (campaign huỷ không kiểm 100%)
             return BigDecimal.valueOf(offeredFee).multiply(done)
                     .divide(BigDecimal.valueOf(100), 0, RoundingMode.DOWN).longValueExact();
         }
         BigDecimal earned = tasks.stream()
                 .filter(t -> t.done() && t.weightPercent() != null)
                 .map(t -> t.weightPercent().movePointLeft(2).multiply(factor(t)))
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .min(BigDecimal.ONE); // phòng dữ liệu lỗi tổng tỷ lệ > 100%
         return BigDecimal.valueOf(offeredFee).multiply(earned).setScale(0, RoundingMode.DOWN).longValueExact();
     }
 
@@ -486,7 +492,9 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
                 || !ended(campaign) || campaign.endedAt() == null) {
             return false;
         }
-        Instant failedAt = payout.getUpdatedAt() != null ? payout.getUpdatedAt() : payout.getCompletedAt();
+        // completedAt = lúc chuyển sang trạng thái cuối (applyRemote đặt lại khi SUCCEEDED → REVERSED); updatedAt đổi cả
+        // khi sync / webhook lặp lại trên lệnh đã cuối nên chỉ dùng khi thiếu completedAt.
+        Instant failedAt = payout.getCompletedAt() != null ? payout.getCompletedAt() : payout.getUpdatedAt();
         if (failedAt == null) {
             return false;
         }

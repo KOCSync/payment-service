@@ -1627,6 +1627,40 @@ class CampaignSettlementServiceTest {
     }
 
     @Test
+    void stoppedCampaignCancelsStaleBudgetInvoiceBeforeTopUp() {
+        Payment budgetLink = service.createInvoice(campaignId, business, TOKEN); // 100.000 theo ngân sách, chưa trả
+        ended("CANCELLED", NOW);
+        cancelledWithWorkspace(50_000, task("60", 10)); // nợ 30.000
+        Payment topUp = service.createInvoice(campaignId, business, TOKEN);
+        assertThat(topUp.getAmount()).isEqualTo(30_000);
+        assertThat(payments.cancelled).containsExactly(budgetLink.getId());
+        assertThat(service.summary(campaignId, business, TOKEN).openInvoice().getId()).isEqualTo(topUp.getId());
+    }
+
+    @Test
+    void failedPayoutExpiryUsesCompletedAtNotLaterSync() {
+        paid(200_000);
+        var inv = kocWithFailedPayout(PayoutStatus.FAILED, NOW.minus(UNCLAIMED_AFTER));
+        ended("COMPLETED", NOW.minus(Duration.ofDays(40)));
+        // Sync / webhook lặp lại đổi updatedAt nhưng không đổi lúc thất bại (completedAt) → vẫn nhả tiền
+        var m = payouts.created.get(0);
+        m.updatedAt = null;
+        m.completedAt = NOW.minus(UNCLAIMED_AFTER);
+        m.syncedUpdatedAt = NOW;
+        assertThat(reasons().get(inv.id())).isEqualTo(FAILED_EXPIRED);
+    }
+
+    @Test
+    void weightAbove100OnCancelledNeverPaysMoreThanFee() {
+        paid(200_000);
+        ended("CANCELLED", NOW);
+        var inv = cancelledWithWorkspace(50_000, task("80", 10), task("40", 10)); // dữ liệu lỗi 120%
+        assertThat(service.summary(campaignId, business, TOKEN).kocs()).singleElement()
+                .satisfies(l -> assertThat(l.amount()).isEqualTo(50_000));
+        assertThat(inv).isNotNull();
+    }
+
+    @Test
     void stoppedCampaignNothingOwedCannotInvoice() {
         paid(10_000);
         ended("CANCELLED", NOW);
@@ -1970,7 +2004,15 @@ class CampaignSettlementServiceTest {
         @Override public Payment get(UUID paymentId, Actor actor) { throw new UnsupportedOperationException(); }
         @Override public List<Payment> listMine(Actor actor) { return List.of(); }
         @Override public List<PaymentTransaction> transactions(UUID id, Actor actor) { return List.of(); }
-        @Override public Payment cancel(UUID id, String reason, Actor actor) { throw new UnsupportedOperationException(); }
+        final List<UUID> cancelled = new ArrayList<>();
+
+        @Override
+        public Payment cancel(UUID id, String reason, Actor actor) {
+            cancelled.add(id);
+            Payment p = repo.findById(id).orElseThrow();
+            p.cancel(reason, actor.userId(), NOW);
+            return repo.save(p);
+        }
         @Override public Payment sync(UUID id, Actor actor) { throw new UnsupportedOperationException(); }
         @Override public PaymentEventType handleWebhook(PayosWebhook webhook) { throw new UnsupportedOperationException(); }
         @Override public Payment getInternal(UUID id) { throw new UnsupportedOperationException(); }
@@ -2041,8 +2083,11 @@ class CampaignSettlementServiceTest {
     private static final class MutablePayout {
         final Payout payout;
         PayoutStatus status;
-        /** Lúc lệnh chi đổi trạng thái (null = giữ updatedAt gốc). */
+        /** Lúc lệnh chi chuyển trạng thái (null = giữ gốc): đặt cả completedAt lẫn updatedAt. */
         Instant updatedAt;
+        /** Ghi đè riêng completedAt / updatedAt (mô phỏng sync sau khi đã ở trạng thái cuối). */
+        Instant completedAt;
+        Instant syncedUpdatedAt;
 
         MutablePayout(Payout payout) {
             this.payout = payout;
@@ -2065,8 +2110,9 @@ class CampaignSettlementServiceTest {
                     p.getRecipientKocId(), p.getRequestedBy(), p.getCreatedAt(), status, p.getPayosPayoutId(),
                     p.getPayosApprovalState(), p.getPayosTransactionState(), p.getToAccountName(),
                     p.getBankReference(), p.getErrorCode(), p.getErrorMessage(), p.getSubmitAttempts(),
-                    p.getLastAttemptAt(), p.getLastSyncedAt(), p.getCompletedAt(),
-                    updatedAt != null ? updatedAt : p.getUpdatedAt())
+                    p.getLastAttemptAt(), p.getLastSyncedAt(),
+                    completedAt != null ? completedAt : updatedAt != null ? updatedAt : p.getCompletedAt(),
+                    syncedUpdatedAt != null ? syncedUpdatedAt : updatedAt != null ? updatedAt : p.getUpdatedAt())
                     .withPlatformFee(p.getPlatformFee());
         }
     }
