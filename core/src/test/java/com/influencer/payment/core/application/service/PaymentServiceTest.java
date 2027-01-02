@@ -85,6 +85,33 @@ class PaymentServiceTest {
     }
 
     @Test
+    void paidCampaignFundingSumsOnlyPaidInvoicesOfThatCampaign() {
+        UUID campaign = UUID.randomUUID();
+        assertThat(service.paidCampaignFunding(campaign)).isZero(); // chưa nạp
+        Payment paid1 = invoice(campaign, 300_000);
+        paid1.markPaid("FT1", NOW, NOW);
+        repo.save(paid1);
+        Payment paid2 = invoice(campaign, 200_000);
+        paid2.markPaid("FT2", NOW, NOW);
+        repo.save(paid2);
+        repo.save(invoice(campaign, 999_000)); // PENDING: chưa tính
+        Payment otherRef = Payment.newPending(9_001, owner.userId(), owner.businessProfileId(), "CAMPAIGN", campaign,
+                700_000, "x", NOW.plus(Duration.ofMinutes(15)), NOW);
+        otherRef.markPaid("FT3", NOW, NOW);
+        repo.save(otherRef); // khác referenceType
+        Payment otherCampaign = invoice(UUID.randomUUID(), 50_000);
+        otherCampaign.markPaid("FT4", NOW, NOW);
+        repo.save(otherCampaign);
+
+        assertThat(service.paidCampaignFunding(campaign)).isEqualTo(500_000);
+    }
+
+    private Payment invoice(UUID campaign, long amount) {
+        return repo.save(Payment.newPending(repo.all().size() + 5_000L, owner.userId(), owner.businessProfileId(),
+                "CAMPAIGN_INVOICE", campaign, amount, "x", NOW.plus(Duration.ofMinutes(15)), NOW));
+    }
+
+    @Test
     void createMarksFailedWhenGatewayFails() {
         gateway.failCreate = true;
         assertThatThrownBy(() -> service.create(command(50_000), owner)).isInstanceOf(PayosException.class);

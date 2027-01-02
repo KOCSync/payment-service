@@ -2325,6 +2325,7 @@ class CampaignSettlementServiceTest {
 
         @Override public Payment get(UUID paymentId, Actor actor) { throw new UnsupportedOperationException(); }
         @Override public List<Payment> listMine(Actor actor) { return List.of(); }
+        @Override public long paidCampaignFunding(UUID campaignId) { throw new UnsupportedOperationException(); }
         @Override public List<PaymentTransaction> transactions(UUID id, Actor actor) { return List.of(); }
         final List<UUID> cancelled = new ArrayList<>();
 

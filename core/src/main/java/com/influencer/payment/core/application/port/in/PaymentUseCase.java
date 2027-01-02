@@ -32,4 +32,10 @@ public interface PaymentUseCase {
 
     /** API nội bộ (service khác): đọc payment không kiểm tra chủ sở hữu. */
     Payment getInternal(UUID paymentId);
+
+    /**
+     * API nội bộ: tổng số tiền Business đã nạp thành công (invoice CAMPAIGN_INVOICE ở trạng thái PAID) cho một campaign.
+     * campaign-service dùng để chặn giảm ngân sách khi đã nạp tiền. Chưa nạp → 0.
+     */
+    long paidCampaignFunding(UUID campaignId);
 }

@@ -211,6 +211,16 @@ public class PaymentService implements PaymentUseCase {
                 .orElseThrow(() -> new PaymentNotFoundException("Không tìm thấy payment " + paymentId));
     }
 
+    @Override
+    public long paidCampaignFunding(UUID campaignId) {
+        return repository.findByReference(
+                        com.influencer.payment.core.application.port.in.CampaignSettlementUseCase.INVOICE_REFERENCE,
+                        campaignId).stream()
+                .filter(p -> p.getStatus() == PaymentStatus.PAID)
+                .mapToLong(Payment::getAmount)
+                .sum();
+    }
+
     // ------------------------------------------------------------------------------------------
 
     private Payment requireAccessible(UUID paymentId, Actor actor) {
