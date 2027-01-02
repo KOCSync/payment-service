@@ -14,6 +14,7 @@ import com.influencer.payment.core.application.port.out.CampaignGatewayPort.Task
 import com.influencer.payment.core.application.port.out.KocPayoutAccountPort;
 import com.influencer.payment.core.application.port.out.PaymentRepositoryPort;
 import com.influencer.payment.core.domain.exception.InvalidPaymentStateException;
+import com.influencer.payment.core.domain.exception.PayosException;
 import com.influencer.payment.core.domain.exception.OperationNotPermittedException;
 import com.influencer.payment.core.domain.model.BusinessPayoutAccount;
 import com.influencer.payment.core.domain.model.Payment;
@@ -75,6 +76,10 @@ import java.util.UUID;
  *       huỷ không chỉnh được tỷ lệ nữa: KOC nhận theo phần task DONE, không đòi tổng 100%.</li>
  *   <li>Chiến dịch huỷ / dừng mà số đã nạp thiếu để trả KOC phần đã làm: Business tạo hoá đơn nạp đúng phần thiếu
  *       ({@code topUpAmount}); hoàn tiền không bao giờ lấy phần đang nợ KOC.</li>
+ *   <li>Hoá đơn đã huỷ / hết hạn mà tiền vẫn về (thanh toán trễ): vẫn PAID, tính vào số đã nạp đúng một lần. Link
+ *       đang mở có số tiền không còn khớp phần phải nạp thì không đưa ra ở summary; nạp đủ rồi thì tạo hoá đơn huỷ link
+ *       đang mở. Chiến dịch đã kết thúc và đã hoàn xong: khoản trễ thành số dư hoàn được → Business bấm hoàn tiếp
+ *       (lệnh hoàn mới dùng sourceId còn trống).</li>
  *   <li>Hoàn tiền chia thành {@code ceil(dư / PAYOUT_MAX_AMOUNT)} lệnh đều nhau (mỗi lệnh ≤ hạn mức một lệnh chi
  *       PayOS); phần thất bại / bị trả lại thì hoàn lại đúng phần còn thiếu.</li>
  *   <li>Lệnh chi KOC gần nhất FAILED / REVERSED, KOC đã khai tài khoản mà không có lệnh mới: quá
@@ -89,6 +94,8 @@ import java.util.UUID;
  * </ol>
  */
 public class CampaignSettlementService implements CampaignSettlementUseCase {
+
+    private static final System.Logger LOG = System.getLogger(CampaignSettlementService.class.getName());
 
     /** Lệnh chi không còn giữ tiền (giống chống chi trùng của PayoutService): FAILED / CANCELLED / REVERSED. */
     private static final Set<PayoutStatus> RELEASED = EnumSet.copyOf(
@@ -341,6 +348,7 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
             // Huỷ / dừng giữa chừng: chỉ nạp đúng phần thiếu để trả KOC theo nhiệm vụ đã hoàn thành.
             due = summarize(campaign, bearerToken).topUpAmount();
             if (due <= 0) {
+                cancelStaleInvoice(invoices, "Chiến dịch đã huỷ — số đã nạp đủ trả KOC", actor);
                 throw new InvalidPaymentStateException(
                         "Chiến dịch đã huỷ — số đã nạp đủ trả KOC, không cần nạp thêm");
             }
@@ -350,6 +358,7 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
             }
             due = campaign.budget() - paidAmount(invoices);
             if (due <= 0) {
+                cancelStaleInvoice(invoices, "Chiến dịch đã được nạp đủ ngân sách", actor);
                 throw new InvalidPaymentStateException("Chiến dịch đã được thanh toán đủ ngân sách");
             }
         }
@@ -961,6 +970,24 @@ public class CampaignSettlementService implements CampaignSettlementUseCase {
 
     private static long paidAmount(List<Payment> invoices) {
         return invoices.stream().filter(p -> p.getStatus() == PaymentStatus.PAID).mapToLong(Payment::getAmount).sum();
+    }
+
+    /**
+     * Đã nạp đủ (vd. hoá đơn cũ về trễ) mà còn link đang mở → huỷ link để Business không trả thêm lần nữa. Huỷ lỗi (PayOS
+     * / link vừa được trả) thì bỏ qua: tiền nạp thừa vẫn hoàn khi quyết toán.
+     */
+    private void cancelStaleInvoice(List<Payment> invoices, String reason, Actor actor) {
+        Payment open = openInvoice(invoices);
+        if (open == null) {
+            return;
+        }
+        try {
+            payments.cancel(open.getId(), reason, actor);
+        } catch (InvalidPaymentStateException | PayosException e) {
+            // Không chặn thông báo "đã đủ" — link có thể vừa được trả / vừa hết hạn / PayOS lỗi tạm thời.
+            LOG.log(System.Logger.Level.WARNING, "Không huỷ được link nạp tiền còn mở {0}: {1}", open.getId(),
+                    e.getClass().getSimpleName());
+        }
     }
 
     private Payment openInvoice(List<Payment> invoices) {

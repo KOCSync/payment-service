@@ -193,6 +193,8 @@ class PaymentServiceTest {
         gateway.amountPaid = 50_000;
         Payment synced = service.sync(p.getId(), new Actor(UUID.randomUUID(), null, true));
         assertThat(synced.getStatus()).isEqualTo(PaymentStatus.PAID);
+        assertThat(synced.getLateFromStatus()).isEqualTo(PaymentStatus.CANCELLED);
+        assertThat(log.get(log.size() - 1).gatewayDesc()).contains("thanh toán trễ");
         assertThat(service.transactions(p.getId(), owner)).extracting(PaymentTransaction::eventType)
                 .containsExactly(PaymentEventType.LINK_CREATED, PaymentEventType.CANCELLED,
                         PaymentEventType.STATUS_SYNCED);
@@ -203,17 +205,93 @@ class PaymentServiceTest {
         Payment cancelled = service.create(command(50_000), owner);
         service.cancel(cancelled.getId(), "đổi ý", owner);
         assertThat(service.handleWebhook(webhook(cancelled.getOrderCode(), 50_000, "00", true)))
-                .isEqualTo(PaymentEventType.WEBHOOK_PAID);
-        assertThat(repo.findById(cancelled.getId()).orElseThrow().getStatus()).isEqualTo(PaymentStatus.PAID);
+                .isEqualTo(PaymentEventType.WEBHOOK_LATE_PAID);
+        Payment late = repo.findById(cancelled.getId()).orElseThrow();
+        assertThat(late.getStatus()).isEqualTo(PaymentStatus.PAID);
+        assertThat(late.isLatePaid()).isTrue();
+        assertThat(late.getLateFromStatus()).isEqualTo(PaymentStatus.CANCELLED);
+        assertThat(late.getStatusReason()).contains("trễ").contains("CANCELLED");
+        assertThat(late.getBankReference()).isEqualTo("FT123");
 
         Payment expired = service.create(command(50_000), owner);
         gateway.infoStatus = PaymentStatus.EXPIRED;
         assertThat(service.sync(expired.getId(), owner).getStatus()).isEqualTo(PaymentStatus.EXPIRED);
         assertThat(service.handleWebhook(webhook(expired.getOrderCode(), 50_000, "00", true)))
-                .isEqualTo(PaymentEventType.WEBHOOK_PAID);
+                .isEqualTo(PaymentEventType.WEBHOOK_LATE_PAID);
         PaymentTransaction entry = log.get(log.size() - 1);
         assertThat(entry.statusFrom()).isEqualTo(PaymentStatus.EXPIRED);
         assertThat(entry.statusTo()).isEqualTo(PaymentStatus.PAID);
+        assertThat(repo.findById(expired.getId()).orElseThrow().getLateFromStatus()).isEqualTo(PaymentStatus.EXPIRED);
+    }
+
+    @Test
+    void lateWebhookRepeatedIsDuplicateAndCountedOnceInFunding() {
+        UUID campaign = UUID.randomUUID();
+        Payment old = invoice(campaign, 100_000);
+        old.attachLink("l1", "https://pay.payos.vn/a", "qr", NOW);
+        old.cancel("đổi ngân sách", owner.userId(), NOW);
+        repo.save(old);
+        Payment fresh = invoice(campaign, 150_000); // link mới còn hạn
+        fresh.attachLink("l2", "https://pay.payos.vn/b", "qr", NOW);
+        repo.save(fresh);
+
+        PayosWebhook hook = webhook(old.getOrderCode(), 100_000, "00", true);
+        assertThat(service.handleWebhook(hook)).isEqualTo(PaymentEventType.WEBHOOK_LATE_PAID);
+        assertThat(service.handleWebhook(hook)).isEqualTo(PaymentEventType.WEBHOOK_DUPLICATE);
+        assertThat(service.handleWebhook(hook)).isEqualTo(PaymentEventType.WEBHOOK_DUPLICATE);
+        // Invoice trễ tính là đã nạp đúng một lần; link mới vẫn là đang nạp
+        assertThat(service.campaignFunding(campaign)).isEqualTo(new PaymentUseCase.CampaignFunding(100_000, 150_000));
+
+        // Sync sau webhook trễ: đã PAID → không đổi, không cộng thêm
+        gateway.infoStatus = PaymentStatus.PAID;
+        gateway.amountPaid = 100_000;
+        service.sync(old.getId(), new Actor(UUID.randomUUID(), null, true));
+        assertThat(service.campaignFunding(campaign).paidAmount()).isEqualTo(100_000);
+        assertThat(log).filteredOn(t -> old.getId().equals(t.paymentId()))
+                .extracting(PaymentTransaction::eventType)
+                .containsExactly(PaymentEventType.WEBHOOK_LATE_PAID, PaymentEventType.WEBHOOK_DUPLICATE,
+                        PaymentEventType.WEBHOOK_DUPLICATE, PaymentEventType.STATUS_SYNCED);
+    }
+
+    @Test
+    void lateWebhookWithWrongAmountOrFailedCodeStaysCancelled() {
+        Payment p = service.create(command(50_000), owner);
+        service.cancel(p.getId(), null, owner);
+        assertThat(service.handleWebhook(webhook(p.getOrderCode(), 49_999, "00", true)))
+                .isEqualTo(PaymentEventType.WEBHOOK_AMOUNT_MISMATCH);
+        assertThat(service.handleWebhook(webhook(p.getOrderCode(), 50_000, "01", true)))
+                .isEqualTo(PaymentEventType.WEBHOOK_FAILED);
+        Payment still = repo.findById(p.getId()).orElseThrow();
+        assertThat(still.getStatus()).isEqualTo(PaymentStatus.CANCELLED);
+        assertThat(still.getLateFromStatus()).isNull();
+        assertThat(still.isLatePaid()).isFalse();
+        // Trả dư: ghi nhận đúng số hoá đơn (link PayOS cố định số tiền)
+        assertThat(service.handleWebhook(webhook(p.getOrderCode(), 50_001, "00", true)))
+                .isEqualTo(PaymentEventType.WEBHOOK_LATE_PAID);
+        assertThat(repo.findById(p.getId()).orElseThrow().getAmount()).isEqualTo(50_000);
+    }
+
+    @Test
+    void onTimeWebhookIsNotLateButTransferAfterLinkExpiryIs() {
+        Payment onTime = service.create(command(50_000), owner); // hạn NOW + 15', giờ chuyển khoản 09:58 VN < hạn
+        service.handleWebhook(webhook(onTime.getOrderCode(), 50_000, "00", true));
+        Payment paid = repo.findById(onTime.getId()).orElseThrow();
+        assertThat(paid.isLatePaid()).isFalse();
+        assertThat(paid.getStatusReason()).isNull();
+
+        // Còn PENDING (chưa sync hết hạn) nhưng PayOS báo giờ chuyển khoản sau hạn link → đánh dấu trễ
+        Payment stale = repo.save(Payment.newPending(8_800, owner.userId(), owner.businessProfileId(), "CAMPAIGN",
+                UUID.randomUUID(), 50_000, "x", Instant.parse("2026-11-20T02:00:00Z"), NOW.minus(Duration.ofHours(2))));
+        assertThat(service.handleWebhook(webhook(stale.getOrderCode(), 50_000, "00", true)))
+                .isEqualTo(PaymentEventType.WEBHOOK_LATE_PAID);
+        assertThat(repo.findById(stale.getId()).orElseThrow().getLateFromStatus()).isEqualTo(PaymentStatus.PENDING);
+
+        // Sync không có giờ chuyển khoản thật → không suy ra trễ từ thời điểm sync
+        Payment syncOnly = repo.save(Payment.newPending(8_801, owner.userId(), owner.businessProfileId(), "CAMPAIGN",
+                UUID.randomUUID(), 50_000, "x", NOW.minusSeconds(1), NOW.minus(Duration.ofMinutes(20))));
+        gateway.infoStatus = PaymentStatus.PAID;
+        gateway.amountPaid = 50_000;
+        assertThat(service.sync(syncOnly.getId(), new Actor(UUID.randomUUID(), null, true)).isLatePaid()).isFalse();
     }
 
     @Test

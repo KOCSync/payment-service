@@ -36,6 +36,9 @@ import java.util.function.LongSupplier;
  *   <li>create: lưu payment PENDING (để webhook luôn tìm thấy) → gọi PayOS tạo link → lưu checkoutUrl.</li>
  *   <li>Người dùng chuyển khoản trên trang PayOS.</li>
  *   <li>PayOS gọi webhook → verify chữ ký → khoá dòng theo orderCode → PAID (idempotent).</li>
+ *   <li>Tiền về sau khi hoá đơn đã CANCELLED / EXPIRED: vẫn PAID (không mất tiền của Business) nhưng đánh dấu
+ *       {@code lateFromStatus} + sự kiện {@code WEBHOOK_LATE_PAID}; tính vào số đã nạp đúng một lần (webhook lặp →
+ *       WEBHOOK_DUPLICATE). Phần dư so với ngân sách hoàn cho Business khi quyết toán.</li>
  *   <li>Lỡ webhook: sync đọc trạng thái từ PayOS.</li>
  * </ol>
  * Mọi bước đều ghi 1 dòng nhật ký giao dịch (payment_transactions).
@@ -160,8 +163,10 @@ public class PaymentService implements PaymentUseCase {
                 target = null; // trả thiếu → không coi là PAID
             }
             Payment saved = payment.applyGatewayStatus(target, clock.instant()) ? repository.save(payment) : payment;
+            boolean lateNow = from != PaymentStatus.PAID && saved.isLatePaid();
             transactionLog.append(PaymentTransaction.simple(saved, PaymentEventType.STATUS_SYNCED, from,
-                    info.gatewayCode(), "PayOS status " + info.gatewayStatus(), info.rawPayload(),
+                    info.gatewayCode(), "PayOS status " + info.gatewayStatus() + (lateNow ? " (thanh toán trễ)" : ""),
+                    info.rawPayload(),
                     actor.userId(), clock.instant()));
             return saved;
         });
@@ -198,7 +203,7 @@ public class PaymentService implements PaymentUseCase {
                 payment.markPaid(data.get("reference"), parsePayosTime(data.get("transactionDateTime")),
                         clock.instant());
                 repository.save(payment);
-                type = PaymentEventType.WEBHOOK_PAID;
+                type = payment.isLatePaid() ? PaymentEventType.WEBHOOK_LATE_PAID : PaymentEventType.WEBHOOK_PAID;
             }
             transactionLog.append(webhookEntry(payment, orderCode, type, from, payment.getStatus(), webhook, true));
             return type;

@@ -17,6 +17,7 @@ import com.influencer.payment.core.domain.exception.InvalidPaymentStateException
 import com.influencer.payment.core.domain.exception.OperationNotPermittedException;
 import com.influencer.payment.core.domain.model.Payment;
 import com.influencer.payment.core.domain.model.PaymentEventType;
+import com.influencer.payment.core.domain.model.PaymentStatus;
 import com.influencer.payment.core.domain.model.PaymentTransaction;
 import com.influencer.payment.core.domain.model.Payout;
 import com.influencer.payment.core.domain.model.PayoutEvent;
@@ -1792,6 +1793,131 @@ class CampaignSettlementServiceTest {
         assertThat(payments.cancelled).containsExactly(old.getId());
     }
 
+    // ------------------------------------------------------------------ hoá đơn nạp tiền về trễ
+
+    /** Hoá đơn đã huỷ / hết hạn mà PayOS vẫn báo đã nhận tiền (như PaymentService.handleWebhook). */
+    private static void latePay(Payment invoice) {
+        invoice.markPaid("FT-LATE", NOW, NOW);
+    }
+
+    @Test
+    void lateCancelledInvoiceCountsOnceAndReplacesStaleOpenLink() {
+        Payment old = service.createInvoice(campaignId, business, TOKEN); // 100.000
+        campaigns.budget = 150_000L;
+        Payment fresh = service.createInvoice(campaignId, business, TOKEN); // 150.000, link cũ bị huỷ
+        assertThat(paymentRepo.findById(old.getId()).orElseThrow().getStatus()).isEqualTo(PaymentStatus.CANCELLED);
+
+        latePay(old); // Business đã trả link cũ trước khi bị huỷ
+        assertThat(old.isLatePaid()).isTrue();
+        assertThat(old.getLateFromStatus()).isEqualTo(PaymentStatus.CANCELLED);
+        var summary = service.summary(campaignId, business, TOKEN);
+        assertThat(summary.paidAmount()).isEqualTo(100_000); // tính vào số đã nạp
+        // Link 150.000 vẫn trả về (FE tự so với phần còn thiếu 50.000); tạo hoá đơn sẽ thay link
+        assertThat(summary.openInvoice().getId()).isEqualTo(fresh.getId());
+
+        // Webhook lặp: đã PAID → không cộng lần hai
+        assertThatThrownBy(() -> latePay(old)).isInstanceOf(InvalidPaymentStateException.class);
+        assertThat(service.summary(campaignId, business, TOKEN).paidAmount()).isEqualTo(100_000);
+
+        Payment rest = service.createInvoice(campaignId, business, TOKEN);
+        assertThat(rest.getAmount()).isEqualTo(50_000);
+        assertThat(payments.cancelled).containsExactly(old.getId(), fresh.getId());
+        assertThat(service.summary(campaignId, business, TOKEN).openInvoice().getId()).isEqualTo(rest.getId());
+    }
+
+    @Test
+    void lateInvoiceFullyFundingCampaignCancelsOpenLink() {
+        Payment old = service.createInvoice(campaignId, business, TOKEN); // 100.000
+        payments.cancel(old.getId(), "đổi ý", business);
+        Payment fresh = service.createInvoice(campaignId, business, TOKEN); // 100.000 mới
+        latePay(old);
+
+        assertThatThrownBy(() -> service.createInvoice(campaignId, business, TOKEN))
+                .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("đủ");
+        // Link mới còn mở bị huỷ → Business không trả thêm 100.000 lần nữa
+        assertThat(paymentRepo.findById(fresh.getId()).orElseThrow().getStatus()).isEqualTo(PaymentStatus.CANCELLED);
+        assertThat(service.summary(campaignId, business, TOKEN).openInvoice()).isNull();
+        assertThat(service.summary(campaignId, business, TOKEN).paidAmount()).isEqualTo(100_000);
+    }
+
+    @Test
+    void cancelFailureOfOpenLinkDoesNotHideFullyFundedMessage() {
+        Payment old = service.createInvoice(campaignId, business, TOKEN);
+        payments.cancel(old.getId(), "đổi ý", business);
+        service.createInvoice(campaignId, business, TOKEN);
+        latePay(old);
+        payments.failCancel = true; // PayOS lỗi khi huỷ link
+        assertThatThrownBy(() -> service.createInvoice(campaignId, business, TOKEN))
+                .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("đủ");
+    }
+
+    @Test
+    void lateInvoiceAfterRefundDoneIsRefundableAgain() {
+        paid(100_000);
+        ended("COMPLETED", NOW.minus(Duration.ofDays(1)));
+        assertThat(service.refund(campaignId, business, TOKEN)).singleElement()
+                .satisfies(r -> assertThat(r.getAmount()).isEqualTo(100_000));
+        payouts.created.get(0).forceStatus(PayoutStatus.SUCCEEDED);
+        assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason()).isEqualTo("Đã hoàn tiền");
+
+        // Hoá đơn EXPIRED về trễ sau khi đã hoàn xong
+        Payment expired = Payment.newPending(77L, business.userId(), businessId,
+                CampaignSettlementUseCase.INVOICE_REFERENCE, campaignId, 40_000, "KOCSYNC", NOW.minusSeconds(60),
+                NOW.minus(Duration.ofMinutes(16)));
+        expired.applyGatewayStatus(PaymentStatus.EXPIRED, NOW);
+        paymentRepo.save(expired);
+        latePay(expired);
+        assertThat(expired.getLateFromStatus()).isEqualTo(PaymentStatus.EXPIRED);
+
+        var summary = service.summary(campaignId, business, TOKEN);
+        assertThat(summary.paidAmount()).isEqualTo(140_000);
+        assertThat(summary.refundableAmount()).isEqualTo(40_000);
+        assertThat(summary.refundBlockReason()).isNull();
+        Payout again = service.refund(campaignId, business, TOKEN).get(0);
+        assertThat(again.getAmount()).isEqualTo(40_000);
+        assertThat(again.getSourceId()).isEqualTo(campaignId + ":2"); // không đè lệnh hoàn đã chạy
+        payouts.created.get(1).forceStatus(PayoutStatus.SUCCEEDED);
+        summary = service.summary(campaignId, business, TOKEN);
+        assertThat(summary.refundableAmount()).isZero();
+        assertThat(summary.refundedAmount()).isEqualTo(140_000);
+        assertThat(summary.refundBlockReason()).isEqualTo("Đã hoàn tiền");
+    }
+
+    @Test
+    void lateInvoiceOnCancelledCampaignAfterRefundIsRefundableOnce() {
+        paid(50_000);
+        ended("CANCELLED", NOW);
+        service.refund(campaignId, business, TOKEN);
+        payouts.created.get(0).forceStatus(PayoutStatus.SUCCEEDED);
+        Payment cancelledLink = Payment.newPending(78L, business.userId(), businessId,
+                CampaignSettlementUseCase.INVOICE_REFERENCE, campaignId, 30_000, "KOCSYNC",
+                NOW.plus(Duration.ofMinutes(15)), NOW);
+        cancelledLink.cancel("đổi ý", business.userId(), NOW);
+        paymentRepo.save(cancelledLink);
+        latePay(cancelledLink);
+
+        assertThat(service.summary(campaignId, business, TOKEN).topUpAmount()).isZero();
+        assertThat(service.refund(campaignId, business, TOKEN).get(0).getAmount()).isEqualTo(30_000);
+        // Đang hoàn phần trễ → không hoàn lần hai
+        assertThatThrownBy(() -> service.refund(campaignId, business, TOKEN)).hasMessageContaining("Đang hoàn");
+        payouts.created.get(1).forceStatus(PayoutStatus.SUCCEEDED);
+        assertThatThrownBy(() -> service.refund(campaignId, business, TOKEN)).hasMessageContaining("Đã hoàn tiền");
+    }
+
+    @Test
+    void lateInvoiceBelowMinimumAfterRefundStaysBlocked() {
+        paid(50_000);
+        ended("COMPLETED", NOW.minus(Duration.ofDays(1)));
+        service.refund(campaignId, business, TOKEN);
+        payouts.created.get(0).forceStatus(PayoutStatus.SUCCEEDED);
+        Payment tiny = Payment.newPending(79L, business.userId(), businessId,
+                CampaignSettlementUseCase.INVOICE_REFERENCE, campaignId, MIN_PAYOUT - 1, "KOCSYNC", null, NOW);
+        tiny.cancel("x", business.userId(), NOW);
+        paymentRepo.save(tiny);
+        latePay(tiny);
+        assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason()).contains("dưới mức chi tối thiểu");
+    }
+
     @Test
     void stoppedCampaignCancelsStaleBudgetInvoiceBeforeTopUp() {
         Payment budgetLink = service.createInvoice(campaignId, business, TOKEN); // 100.000 theo ngân sách, chưa trả
@@ -2341,9 +2467,13 @@ class CampaignSettlementServiceTest {
         @Override public CampaignFunding campaignFunding(UUID campaignId) { throw new UnsupportedOperationException(); }
         @Override public List<PaymentTransaction> transactions(UUID id, Actor actor) { return List.of(); }
         final List<UUID> cancelled = new ArrayList<>();
+        boolean failCancel;
 
         @Override
         public Payment cancel(UUID id, String reason, Actor actor) {
+            if (failCancel) {
+                throw new com.influencer.payment.core.domain.exception.PayosException("PayOS lỗi");
+            }
             cancelled.add(id);
             Payment p = repo.findById(id).orElseThrow();
             p.cancel(reason, actor.userId(), NOW);
