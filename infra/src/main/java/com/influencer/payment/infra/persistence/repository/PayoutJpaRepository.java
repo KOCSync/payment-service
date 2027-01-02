@@ -35,11 +35,21 @@ public interface PayoutJpaRepository extends JpaRepository<PayoutJpaEntity, UUID
     List<PayoutJpaEntity> findDue(@Param("attemptBefore") Instant attemptBefore,
                                   @Param("syncBefore") Instant syncBefore, Pageable page);
 
-    @Query("select p from PayoutJpaEntity p where p.sourceType = :type and p.sourceId in :ids and p.status = :status")
+    /**
+     * sourceId thuộc :ids, hoặc có dạng {@code id:n} với id (UUID 36 ký tự) thuộc :ids — phần của lệnh chia nhiều phần.
+     * Dùng độ dài cố định để substring không bao giờ nhận độ dài âm (PostgreSQL không bảo đảm thứ tự điều kiện).
+     */
+    String SOURCE_OR_PART = "(p.sourceId in :ids or (locate(':', p.sourceId) = 37"
+            + " and substring(p.sourceId, 1, 36) in :ids))";
+
+    /** sourceId thuộc {@code ids}, hoặc là phần {@code id:n} của một id trong {@code ids} (lệnh chia nhiều phần). */
+    @Query("select p from PayoutJpaEntity p where p.sourceType = :type and p.status = :status and " + SOURCE_OR_PART)
     List<PayoutJpaEntity> findBySource(@Param("type") String type, @Param("ids") Collection<String> sourceIds,
                                        @Param("status") PayoutStatus status);
 
-    @Query("select p from PayoutJpaEntity p where p.sourceType = :type and p.sourceId in :ids order by p.createdAt desc")
+    /** Như {@link #findBySource}: gồm cả các phần {@code id:n}. */
+    @Query("select p from PayoutJpaEntity p where p.sourceType = :type and " + SOURCE_OR_PART
+            + " order by p.createdAt desc")
     List<PayoutJpaEntity> findAllBySource(@Param("type") String type, @Param("ids") Collection<String> sourceIds);
 
     /** baseId là UUID (không có ký tự đại diện của LIKE) — prefix = baseId + ":%". */

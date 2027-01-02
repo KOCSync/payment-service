@@ -85,6 +85,13 @@ class CampaignSettlementServiceTest {
         return inv;
     }
 
+    /** Chi KOC một lệnh (khoản dưới hạn mức một lệnh). */
+    private Payout payOne(UUID invitationId) {
+        List<Payout> created = service.payKoc(campaignId, invitationId, business, TOKEN);
+        assertThat(created).hasSize(1);
+        return created.get(0);
+    }
+
     private void paid(long amount) {
         Payment p = Payment.newPending(paymentRepo.all.size() + 1L, business.userId(), businessId,
                 CampaignSettlementUseCase.INVOICE_REFERENCE, campaignId, amount, "KOCSYNC", null, NOW);
@@ -124,7 +131,7 @@ class CampaignSettlementServiceTest {
         paid(100_000);
         var inv = accepted(30_000, "DONE", "done");
 
-        Payout p = service.payKoc(campaignId, inv.id(), business, TOKEN);
+        Payout p = payOne(inv.id());
         // KOC nhận 90%, kinh phí trừ đủ 30.000
         assertThat(p.getAmount()).isEqualTo(27_000);
         assertThat(p.getPlatformFee()).isEqualTo(3_000);
@@ -155,13 +162,13 @@ class CampaignSettlementServiceTest {
         accounts.remove(noAccount.kocId());
         var ready = accepted(10_000, "DONE");
 
-        assertThatThrownBy(() -> service.payKoc(campaignId, notDone.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(notDone.id()))
                 .hasMessageContaining("hoàn thành hết");
-        assertThatThrownBy(() -> service.payKoc(campaignId, noTasks.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(noTasks.id()))
                 .hasMessageContaining("chưa có nhiệm vụ");
-        assertThatThrownBy(() -> service.payKoc(campaignId, noAccount.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(noAccount.id()))
                 .hasMessageContaining("tài khoản nhận tiền");
-        assertThatThrownBy(() -> service.payKoc(campaignId, ready.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(ready.id()))
                 .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("chưa được thanh toán");
         assertThat(payouts.created).isEmpty();
 
@@ -178,8 +185,8 @@ class CampaignSettlementServiceTest {
         paid(50_000);
         var a = accepted(30_000, "DONE");
         var b = accepted(30_000, "DONE");
-        service.payKoc(campaignId, a.id(), business, TOKEN);
-        assertThatThrownBy(() -> service.payKoc(campaignId, b.id(), business, TOKEN))
+        payOne(a.id());
+        assertThatThrownBy(() -> payOne(b.id()))
                 .hasMessageContaining("không đủ");
         assertThat(service.summary(campaignId, business, TOKEN).kocs())
                 .filteredOn(l -> l.invitationId().equals(b.id()))
@@ -187,18 +194,18 @@ class CampaignSettlementServiceTest {
 
         // Lệnh chi của a thất bại → tiền được giải phóng, b trả được.
         payouts.created.get(0).forceStatus(PayoutStatus.FAILED);
-        assertThat(service.payKoc(campaignId, b.id(), business, TOKEN).getAmount()).isEqualTo(27_000);
+        assertThat(payOne(b.id()).getAmount()).isEqualTo(27_000);
     }
 
     @Test
     void rejectsInvitationOfAnotherCampaignOrNotAccepted() {
         paid(100_000);
-        assertThatThrownBy(() -> service.payKoc(campaignId, UUID.randomUUID(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(UUID.randomUUID()))
                 .isInstanceOf(OperationNotPermittedException.class);
         var pending = new CampaignGatewayPort.InvitationInfo(UUID.randomUUID(), UUID.randomUUID(), "PENDING", 10_000,
                 null);
         campaigns.invitations.add(pending);
-        assertThatThrownBy(() -> service.payKoc(campaignId, pending.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(pending.id()))
                 .hasMessageContaining("chưa nhận lời mời");
     }
 
@@ -223,7 +230,7 @@ class CampaignSettlementServiceTest {
             assertThat(l.amount()).isEqualTo(40_000);
             assertThat(l.payable()).isTrue();
         });
-        Payout p = service.payKoc(campaignId, inv.id(), business, TOKEN);
+        Payout p = payOne(inv.id());
         assertThat(p.getAmount()).isEqualTo(36_000);
         assertThat(p.getPlatformFee()).isEqualTo(4_000);
         assertThat(campaigns.finalized).containsExactly(inv.workspaceId());
@@ -236,7 +243,7 @@ class CampaignSettlementServiceTest {
         // Đọc lần đầu: điểm 10. Business chấm lại còn 5 ngay trước khi chốt → phải chi theo bản đã chốt.
         var inv = weighted(50_000, task("100", 10));
         campaigns.afterFinalize.put(inv.workspaceId(), List.of(task("100", 5)));
-        Payout p = service.payKoc(campaignId, inv.id(), business, TOKEN);
+        Payout p = payOne(inv.id());
         assertThat(p.getAmount()).isEqualTo(22_500); // 50% của 50.000 = 25.000, trừ phí 10%
         assertThat(p.getPlatformFee()).isEqualTo(2_500);
         assertThat(campaigns.finalized).containsExactly(inv.workspaceId());
@@ -248,7 +255,7 @@ class CampaignSettlementServiceTest {
         // Bản đã chốt có task chưa chấm điểm → không tạo lệnh chi dù lần đọc đầu đã đủ điều kiện.
         var inv = weighted(50_000, task("100", 10));
         campaigns.afterFinalize.put(inv.workspaceId(), List.of(task("100", null)));
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .hasMessageContaining("chưa chấm điểm");
         assertThat(payouts.created).isEmpty();
     }
@@ -273,9 +280,9 @@ class CampaignSettlementServiceTest {
         assertThat(reasons.get(unscored.id())).isEqualTo("Còn 1 nhiệm vụ chưa chấm điểm");
         assertThat(reasons.get(partial.id())).contains("đúng 100%").contains("90%");
         assertThat(reasons.get(zero.id())).contains("bằng 0");
-        assertThatThrownBy(() -> service.payKoc(campaignId, unscored.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(unscored.id()))
                 .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("chưa chấm điểm");
-        assertThatThrownBy(() -> service.payKoc(campaignId, partial.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(partial.id()))
                 .hasMessageContaining("100%");
         assertThat(campaigns.finalized).isEmpty();
         assertThat(payouts.created).isEmpty();
@@ -289,7 +296,7 @@ class CampaignSettlementServiceTest {
                 new java.math.BigDecimal("30"), null, null, false));
         assertThat(service.summary(campaignId, business, TOKEN).kocs()).singleElement()
                 .satisfies(l -> assertThat(l.blockReason()).contains("1/2"));
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .hasMessageContaining("hoàn thành hết");
         assertThat(campaigns.finalized).isEmpty();
 
@@ -299,7 +306,7 @@ class CampaignSettlementServiceTest {
             assertThat(l.amount()).isEqualTo(28_000);
             assertThat(l.payable()).isTrue();
         });
-        Payout p = service.payKoc(campaignId, inv.id(), business, TOKEN);
+        Payout p = payOne(inv.id());
         assertThat(p.getAmount()).isEqualTo(25_200); // 28.000 − phí 10%
         assertThat(campaigns.finalized).containsExactly(inv.workspaceId());
     }
@@ -314,7 +321,7 @@ class CampaignSettlementServiceTest {
     @Test
     void taskWeightedDoesNotFinalizeWhenCampaignIsNotFunded() {
         var inv = weighted(50_000, task("100", 10));
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .hasMessageContaining("chưa được thanh toán");
         assertThat(campaigns.finalized).isEmpty();
     }
@@ -335,7 +342,7 @@ class CampaignSettlementServiceTest {
         var inv = fixedWeighted(50_000, fixedTask("DONE", "60"), fixedTask("OVERDUE", "40"));
         assertThat(service.summary(campaignId, business, TOKEN).kocs()).singleElement()
                 .satisfies(l -> assertThat(l.blockReason()).contains("1/2"));
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .hasMessageContaining("hoàn thành hết");
 
         // Chiến dịch kết thúc: task chưa xong tính 0%, không cần chấm điểm.
@@ -344,7 +351,7 @@ class CampaignSettlementServiceTest {
             assertThat(l.amount()).isEqualTo(30_000);
             assertThat(l.payable()).isTrue();
         });
-        Payout p = service.payKoc(campaignId, inv.id(), business, TOKEN);
+        Payout p = payOne(inv.id());
         assertThat(p.getAmount()).isEqualTo(27_000); // 30.000 − phí 10%
         assertThat(campaigns.finalized).containsExactly(inv.workspaceId()); // khoá tỷ lệ
     }
@@ -364,7 +371,7 @@ class CampaignSettlementServiceTest {
         assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason())
                 .isEqualTo("Còn 1 KOC có tổng tỷ lệ nhiệm vụ chưa đúng 100% — chỉnh tỷ lệ để chốt thù lao trước khi"
                         + " hoàn tiền");
-        assertThatThrownBy(() -> service.payKoc(campaignId, partial.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(partial.id()))
                 .hasMessageContaining("đúng 100%");
         assertThat(campaigns.finalized).isEmpty();
 
@@ -372,7 +379,7 @@ class CampaignSettlementServiceTest {
         campaigns.tasks.put(partial.workspaceId(), List.of(fixedTask("DONE", "50"), fixedTask("DONE", "50")));
         assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason())
                 .isEqualTo("Còn 1 KOC đủ điều kiện nhận thù lao chưa được thanh toán");
-        assertThat(service.payKoc(campaignId, partial.id(), business, TOKEN).getAmount()).isEqualTo(9_000);
+        assertThat(payOne(partial.id()).getAmount()).isEqualTo(9_000);
     }
 
     @Test
@@ -387,7 +394,7 @@ class CampaignSettlementServiceTest {
         });
         assertThat(summary.refundBlockReason()).isEqualTo("Còn 1 KOC đủ điều kiện nhận thù lao chưa được thanh toán");
         assertThat(summary.topUpAmount()).isZero();
-        assertThat(service.payKoc(campaignId, inv.id(), business, TOKEN).getAmount()).isEqualTo(7_200);
+        assertThat(payOne(inv.id()).getAmount()).isEqualTo(7_200);
     }
 
     @Test
@@ -399,7 +406,7 @@ class CampaignSettlementServiceTest {
         var summary = service.summary(campaignId, business, TOKEN);
         assertThat(summary.refundBlockReason()).contains("Còn 1 KOC có tổng tỷ lệ nhiệm vụ chưa đúng 100%");
         assertThatThrownBy(() -> service.refund(campaignId, business, TOKEN)).hasMessageContaining("tổng tỷ lệ");
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .hasMessageContaining("đúng 100%");
         assertThat(campaigns.finalized).isEmpty();
 
@@ -410,7 +417,7 @@ class CampaignSettlementServiceTest {
         campaigns.tasks.put(inv.workspaceId(), List.of(task("60", 10), task("40", 5)));
         assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason())
                 .isEqualTo("Còn 1 KOC đủ điều kiện nhận thù lao chưa được thanh toán");
-        assertThat(service.payKoc(campaignId, inv.id(), business, TOKEN).getAmount()).isEqualTo(36_000);
+        assertThat(payOne(inv.id()).getAmount()).isEqualTo(36_000);
     }
 
     @Test
@@ -445,7 +452,7 @@ class CampaignSettlementServiceTest {
         assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason())
                 .isEqualTo("Còn 1 KOC đủ điều kiện nhận thù lao chưa được thanh toán");
 
-        service.payKoc(campaignId, a.id(), business, TOKEN);
+        payOne(a.id());
         assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason()).contains("đang chuyển");
         payouts.created.get(0).forceStatus(PayoutStatus.SUCCEEDED);
 
@@ -479,6 +486,11 @@ class CampaignSettlementServiceTest {
         return new CampaignGatewayPort.TaskInfo(status, new java.math.BigDecimal(weight), score, null, false);
     }
 
+    private CampaignSettlementUseCase.KocLine line(UUID invitationId) {
+        return service.summary(campaignId, business, TOKEN).kocs().stream()
+                .filter(l -> l.invitationId().equals(invitationId)).findFirst().orElseThrow();
+    }
+
     private Map<UUID, String> reasons() {
         Map<UUID, String> reasons = new HashMap<>();
         service.summary(campaignId, business, TOKEN).kocs().forEach(l -> reasons.put(l.invitationId(), l.blockReason()));
@@ -494,7 +506,7 @@ class CampaignSettlementServiceTest {
         Map<UUID, String> reasons = reasons();
         for (var inv : List.of(zeroFee, tinyFee, allZero)) {
             assertThat(reasons.get(inv.id())).contains("bằng 0");
-            assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+            assertThatThrownBy(() -> payOne(inv.id()))
                     .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("bằng 0");
         }
         assertThat(service.summary(campaignId, business, TOKEN).kocs()).allSatisfy(l -> {
@@ -511,7 +523,7 @@ class CampaignSettlementServiceTest {
         var weightedZero = fixedWeighted(0, fixedTask("DONE", "100"));
         var legacyZero = accepted(0, "DONE");
         for (var inv : List.of(weightedZero, legacyZero)) {
-            assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+            assertThatThrownBy(() -> payOne(inv.id()))
                     .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("không có khoản chi");
         }
         assertThat(campaigns.finalized).isEmpty();
@@ -543,7 +555,7 @@ class CampaignSettlementServiceTest {
     void oddAmountPayoutSplitsNetAndFeeToExactBudgetAmount() {
         paid(100_000);
         var inv = weighted(99_999, task("100", 7)); // 69.999
-        Payout p = service.payKoc(campaignId, inv.id(), business, TOKEN);
+        Payout p = payOne(inv.id());
         assertThat(p.getAmount()).isEqualTo(62_999);
         assertThat(p.getPlatformFee()).isEqualTo(7_000);
         assertThat(p.getAmount() + p.getPlatformFee()).isEqualTo(69_999);
@@ -559,17 +571,17 @@ class CampaignSettlementServiceTest {
             assertThat(l.amount()).isEqualTo(28_000);
             assertThat(l.payable()).isTrue();
         });
-        assertThat(service.payKoc(campaignId, inv.id(), business, TOKEN).getAmount()).isEqualTo(25_200);
+        assertThat(payOne(inv.id()).getAmount()).isEqualTo(25_200);
     }
 
     @Test
     void cancelledCampaignCountsUnfinishedFixedTasksAsZero() {
         paid(100_000);
         var inv = fixedWeighted(50_000, fixedTask("DONE", "25"), fixedTask("SUBMITTED", "75"));
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .hasMessageContaining("1/2");
         campaigns.status = "CANCELLED";
-        Payout p = service.payKoc(campaignId, inv.id(), business, TOKEN);
+        Payout p = payOne(inv.id());
         assertThat(p.getAmount()).isEqualTo(11_250); // 12.500 − phí 10%
         assertThat(p.getPlatformFee()).isEqualTo(1_250);
     }
@@ -580,7 +592,7 @@ class CampaignSettlementServiceTest {
         campaigns.status = "COMPLETED";
         var inv = weighted(50_000, task("60", 8), task("40", null));
         assertThat(reasons().get(inv.id())).isEqualTo("Còn 1 nhiệm vụ chưa chấm điểm");
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .hasMessageContaining("chưa chấm điểm");
         assertThat(campaigns.finalized).isEmpty();
         assertThat(payouts.created).isEmpty();
@@ -592,7 +604,7 @@ class CampaignSettlementServiceTest {
         campaigns.status = "COMPLETED";
         var inv = weighted(50_000, task("100", 8), new CampaignGatewayPort.TaskInfo("DONE", null, 8, null, false));
         assertThat(reasons().get(inv.id())).contains("đúng 100%");
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .hasMessageContaining("100%");
     }
 
@@ -601,12 +613,12 @@ class CampaignSettlementServiceTest {
         paid(50_000);
         var a = accepted(20_000, "DONE");
         var b = accepted(30_000, "DONE");
-        service.payKoc(campaignId, a.id(), business, TOKEN);
+        payOne(a.id());
         // còn đúng 30.000 = khoản của b
         assertThat(service.summary(campaignId, business, TOKEN).kocs())
                 .filteredOn(l -> l.invitationId().equals(b.id())).singleElement()
                 .satisfies(l -> assertThat(l.payable()).isTrue());
-        assertThat(service.payKoc(campaignId, b.id(), business, TOKEN).getAmount()).isEqualTo(27_000);
+        assertThat(payOne(b.id()).getAmount()).isEqualTo(27_000);
         assertThat(service.summary(campaignId, business, TOKEN).reservedAmount()).isEqualTo(50_000);
     }
 
@@ -615,7 +627,7 @@ class CampaignSettlementServiceTest {
         paid(29_999);
         var inv = accepted(30_000, "DONE");
         assertThat(reasons().get(inv.id())).contains("không đủ");
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("không đủ");
         assertThat(campaigns.finalized).isEmpty();
         assertThat(payouts.created).isEmpty();
@@ -627,7 +639,7 @@ class CampaignSettlementServiceTest {
         assertThat(open.getStatus()).isEqualTo(com.influencer.payment.core.domain.model.PaymentStatus.PENDING);
         var inv = accepted(30_000, "DONE");
         assertThat(service.summary(campaignId, business, TOKEN).paidAmount()).isZero();
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .hasMessageContaining("chưa được thanh toán");
         assertThat(payouts.created).isEmpty();
     }
@@ -641,7 +653,7 @@ class CampaignSettlementServiceTest {
         campaigns.onFinalize = () -> payouts.create(new CreatePayoutCommand(27_000, "KOCSYNC B", "970415",
                 "0123456789", List.of("koc_campaign_fee"), CampaignSettlementUseCase.PAYOUT_SOURCE, b.id().toString(),
                 b.kocId(), 3_000), "business:other");
-        assertThatThrownBy(() -> service.payKoc(campaignId, a.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(a.id()))
                 .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("không đủ");
         assertThat(payouts.created).singleElement()
                 .satisfies(m -> assertThat(m.payout.getSourceId()).isEqualTo(b.id().toString()));
@@ -652,16 +664,16 @@ class CampaignSettlementServiceTest {
     void oneActivePayoutPerInvitationAndRetryAfterFailedOrCancelled() {
         paid(100_000);
         var inv = accepted(30_000, "DONE");
-        service.payKoc(campaignId, inv.id(), business, TOKEN);
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        payOne(inv.id());
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .isInstanceOf(InvalidPaymentStateException.class);
         assertThat(payouts.created).hasSize(1);
 
         payouts.created.get(0).forceStatus(PayoutStatus.CANCELLED);
         assertThat(reasons().get(inv.id())).isNull(); // lệnh trước đã huỷ → trả lại được
-        service.payKoc(campaignId, inv.id(), business, TOKEN);
+        payOne(inv.id());
         payouts.created.get(1).forceStatus(PayoutStatus.FAILED);
-        service.payKoc(campaignId, inv.id(), business, TOKEN);
+        payOne(inv.id());
         assertThat(payouts.created).hasSize(3);
 
         var summary = service.summary(campaignId, business, TOKEN);
@@ -673,7 +685,7 @@ class CampaignSettlementServiceTest {
 
         payouts.created.get(2).forceStatus(PayoutStatus.SUCCEEDED);
         assertThat(reasons().get(inv.id())).isEqualTo("Đã thanh toán");
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .isInstanceOf(InvalidPaymentStateException.class);
         assertThat(payouts.created).hasSize(3);
         assertThat(service.summary(campaignId, business, TOKEN).paidOutAmount()).isEqualTo(27_000);
@@ -707,9 +719,9 @@ class CampaignSettlementServiceTest {
         campaigns.invitations.add(declined);
         campaigns.invitations.add(noWorkspace);
         accounts.put(noWorkspace.kocId(), new KocPayoutAccountPort.PayoutAccount("970415", "0123456789", "A"));
-        assertThatThrownBy(() -> service.payKoc(campaignId, declined.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(declined.id()))
                 .hasMessageContaining("chưa nhận lời mời");
-        assertThatThrownBy(() -> service.payKoc(campaignId, noWorkspace.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(noWorkspace.id()))
                 .hasMessageContaining("chưa có nhiệm vụ");
         // Lời mời không ACCEPTED không có dòng trong bảng chi trả
         assertThat(service.summary(campaignId, business, TOKEN).kocs())
@@ -721,7 +733,7 @@ class CampaignSettlementServiceTest {
         campaigns.invitations.add(lower);
         campaigns.tasks.put(ws, List.of(new CampaignGatewayPort.TaskInfo("done", null, null, null, false)));
         accounts.put(lower.kocId(), new KocPayoutAccountPort.PayoutAccount("970415", "0123456789", "B"));
-        assertThat(service.payKoc(campaignId, lower.id(), business, TOKEN).getAmount()).isEqualTo(9_000);
+        assertThat(payOne(lower.id()).getAmount()).isEqualTo(9_000);
     }
 
     @Test
@@ -731,7 +743,7 @@ class CampaignSettlementServiceTest {
         businessAccounts.put(businessId, BusinessPayoutAccount.create(businessId, "970415", "0123456789",
                 "Công ty ABC", NOW));
         var inv = accepted(30_000, "DONE");
-        service.payKoc(campaignId, inv.id(), business, TOKEN);
+        payOne(inv.id());
         payouts.created.get(0).forceStatus(PayoutStatus.FAILED);
 
         var summary = service.summary(campaignId, business, TOKEN);
@@ -775,7 +787,7 @@ class CampaignSettlementServiceTest {
 
         paid(30_000);
         var inv = accepted(30_000, "DONE");
-        service.payKoc(campaignId, inv.id(), business, TOKEN);
+        payOne(inv.id());
         payouts.created.get(0).forceStatus(PayoutStatus.SUCCEEDED);
         var summary = service.summary(campaignId, business, TOKEN);
         assertThat(summary.refundableAmount()).isZero();
@@ -821,7 +833,7 @@ class CampaignSettlementServiceTest {
         var inv = accepted(1, "DONE"); // trừ kinh phí 1đ, KOC nhận 1 × 90% = 0đ
         assertThat(service.summary(campaignId, business, TOKEN).kocs()).singleElement()
                 .satisfies(l -> assertThat(l.payable()).isFalse());
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .isInstanceOf(InvalidPaymentStateException.class);
         assertThat(campaigns.finalized).isEmpty();
         assertThat(payouts.created).isEmpty();
@@ -844,8 +856,8 @@ class CampaignSettlementServiceTest {
                 .containsExactlyInAnyOrder(org.assertj.core.groups.Tuple.tuple(atMin.id(), false),
                         org.assertj.core.groups.Tuple.tuple(belowMin.id(), true),
                         org.assertj.core.groups.Tuple.tuple(notReady.id(), false));
-        assertThat(service.payKoc(campaignId, atMin.id(), business, TOKEN).getAmount()).isEqualTo(2_000);
-        assertThatThrownBy(() -> service.payKoc(campaignId, belowMin.id(), business, TOKEN))
+        assertThat(payOne(atMin.id()).getAmount()).isEqualTo(2_000);
+        assertThatThrownBy(() -> payOne(belowMin.id()))
                 .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("tối thiểu");
         assertThat(payouts.created).hasSize(1);
     }
@@ -861,7 +873,7 @@ class CampaignSettlementServiceTest {
             assertThat(l.noPayout()).isTrue();
             assertThat(l.blockReason()).contains("tối thiểu");
         });
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .hasMessageContaining("tối thiểu");
         assertThat(campaigns.finalized).isEmpty();
         assertThat(payouts.created).isEmpty();
@@ -872,7 +884,7 @@ class CampaignSettlementServiceTest {
         paid(100_000);
         var inv = weighted(10_000, task("100", 10));
         campaigns.afterFinalize.put(inv.workspaceId(), List.of(task("100", 2))); // chấm lại ngay trước lúc chốt
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("tối thiểu");
         assertThat(payouts.created).isEmpty();
     }
@@ -903,24 +915,160 @@ class CampaignSettlementServiceTest {
                 UNCLAIMED_AFTER, Duration.ofSeconds(-1))).isInstanceOf(RuntimeException.class);
     }
 
-    @Test
-    void aboveMaximumBlocksBeforeFinalizingButStaysOwed() {
+    // ------------------------------------------------------------------ chi KOC vượt hạn mức một lệnh → chia phần
+
+    /** KOC nhận 120.000.000 (kinh phí 133.333.334, phí 13.333.334), đủ tiền nạp. */
+    private CampaignGatewayPort.InvitationInfo bigKoc() {
         paid(200_000_000);
         campaigns.budget = 200_000_000L;
-        campaigns.status = "COMPLETED";
-        // 60.000.000 × 90% = 54.000.000 > 50.000.000
-        var inv = weighted(60_000_000, task("100", 10));
+        return accepted(133_333_334, "DONE");
+    }
+
+    @Test
+    void kocAboveMaxIsSplitIntoEqualPartsNotBlocked() {
+        var inv = bigKoc();
+        var before = line(inv.id());
+        assertThat(before.payable()).isTrue();
+        assertThat(before.netAmount()).isEqualTo(120_000_000);
+        assertThat(before.dueAmount()).isEqualTo(133_333_334);
+
+        List<Payout> parts = service.payKoc(campaignId, inv.id(), business, TOKEN);
+        assertThat(parts).extracting(Payout::getAmount).containsExactly(40_000_000L, 40_000_000L, 40_000_000L);
+        assertThat(parts).extracting(Payout::getPlatformFee).containsExactly(4_444_445L, 4_444_445L, 4_444_444L);
+        assertThat(parts).extracting(Payout::getSourceId).containsExactly(inv.id().toString(), inv.id() + ":2",
+                inv.id() + ":3");
+        assertThat(parts).allSatisfy(p -> assertThat(p.getDescription()).hasSizeLessThanOrEqualTo(25));
+        assertThat(parts.get(2).getDescription()).endsWith(" P3");
+        assertThat(parts.stream().mapToLong(Payout::budgetAmount).sum()).isEqualTo(133_333_334);
+        assertThat(payouts.guardRuns).isEqualTo(3);
+        assertThat(campaigns.finalized).hasSize(1);
+
         var summary = service.summary(campaignId, business, TOKEN);
+        assertThat(summary.reservedAmount()).isEqualTo(133_333_334);
+        assertThat(summary.platformFeeAmount()).isEqualTo(13_333_334);
+        assertThat(summary.kocDueAmount()).isEqualTo(133_333_334);
         assertThat(summary.kocs()).singleElement().satisfies(l -> {
+            assertThat(l.payouts()).hasSize(3);
+            assertThat(l.dueAmount()).isZero();
             assertThat(l.payable()).isFalse();
-            assertThat(l.noPayout()).isFalse();
-            assertThat(l.blockReason()).contains("vượt mức tối đa");
+            assertThat(l.blockReason()).isEqualTo("Đang chuyển tiền");
         });
-        assertThat(summary.refundBlockReason()).contains("Còn 1 KOC");
         assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
-                .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("tối đa");
-        assertThat(campaigns.finalized).isEmpty();
-        assertThat(payouts.created).isEmpty();
+                .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("Đang chuyển tiền");
+        assertThat(payouts.created).hasSize(3);
+    }
+
+    @Test
+    void reversedPartIsRepaidAloneAndOthersKept() {
+        var inv = bigKoc();
+        service.payKoc(campaignId, inv.id(), business, TOKEN);
+        payouts.created.get(0).forceStatus(PayoutStatus.SUCCEEDED);
+        payouts.created.get(1).forceStatus(PayoutStatus.REVERSED, NOW.minus(Duration.ofDays(1)));
+        payouts.created.get(2).forceStatus(PayoutStatus.PROCESSING);
+
+        var l = line(inv.id());
+        assertThat(l.dueAmount()).isEqualTo(44_444_445);
+        assertThat(l.payable()).isTrue(); // phần 3 đang chuyển không chặn chi lại phần 2
+        assertThat(l.payout().getStatus()).isEqualTo(PayoutStatus.REVERSED);
+        assertThat(service.summary(campaignId, business, TOKEN).reservedAmount()).isEqualTo(88_888_889);
+
+        List<Payout> again = service.payKoc(campaignId, inv.id(), business, TOKEN);
+        assertThat(again).singleElement().satisfies(p -> {
+            assertThat(p.getSourceId()).isEqualTo(inv.id() + ":2");
+            assertThat(p.getAmount()).isEqualTo(40_000_000);
+            assertThat(p.getPlatformFee()).isEqualTo(4_444_445);
+        });
+        assertThat(payouts.created).hasSize(4);
+        payouts.created.get(2).forceStatus(PayoutStatus.SUCCEEDED);
+        payouts.created.get(3).forceStatus(PayoutStatus.SUCCEEDED);
+        var summary = service.summary(campaignId, business, TOKEN);
+        assertThat(summary.paidOutAmount()).isEqualTo(120_000_000);
+        assertThat(summary.reservedAmount()).isEqualTo(133_333_334);
+        assertThat(summary.kocs()).singleElement().satisfies(x -> {
+            assertThat(x.blockReason()).isEqualTo("Đã thanh toán");
+            assertThat(x.payouts()).hasSize(3).allMatch(p -> p.getStatus() == PayoutStatus.SUCCEEDED);
+        });
+        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+                .hasMessageContaining("đã được thanh toán");
+    }
+
+    @Test
+    void partInProgressBlocksRefundAndMissingPartIsOwed() {
+        var inv = bigKoc();
+        service.payKoc(campaignId, inv.id(), business, TOKEN);
+        ended("COMPLETED", NOW.minus(Duration.ofDays(1)));
+        payouts.created.forEach(m -> m.forceStatus(PayoutStatus.SUCCEEDED));
+        payouts.created.get(1).forceStatus(PayoutStatus.FAILED, NOW.minus(Duration.ofDays(1)));
+        var summary = service.summary(campaignId, business, TOKEN);
+        assertThat(summary.refundBlockReason()).contains("Còn 1 KOC"); // phần lỗi chưa quá hạn → vẫn nợ
+        assertThat(summary.refundableAmount()).isEqualTo(200_000_000 - 88_888_889);
+        payouts.created.get(1).forceStatus(PayoutStatus.PENDING);
+        assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason())
+                .isEqualTo("Còn khoản chi cho KOC đang chuyển");
+        assertThat(inv).isNotNull();
+    }
+
+    @Test
+    void failedPartExpiresAfterUnclaimedPeriodLikeSinglePayout() {
+        var inv = bigKoc();
+        service.payKoc(campaignId, inv.id(), business, TOKEN);
+        payouts.created.forEach(m -> m.forceStatus(PayoutStatus.SUCCEEDED));
+        payouts.created.get(2).forceStatus(PayoutStatus.REVERSED, NOW.minus(UNCLAIMED_AFTER));
+        ended("COMPLETED", NOW.minus(Duration.ofDays(40)));
+        var l = line(inv.id());
+        assertThat(l.released()).isTrue();
+        assertThat(l.dueAmount()).isEqualTo(44_444_444);
+        assertThat(l.payable()).isTrue(); // Business chưa hoàn → vẫn chi lại được phần lỗi
+        var summary = service.summary(campaignId, business, TOKEN);
+        assertThat(summary.refundBlockReason()).isNull();
+        assertThat(summary.refundableAmount()).isEqualTo(200_000_000 - 88_888_890);
+        service.refund(campaignId, business, TOKEN);
+        assertThat(line(inv.id()).blockReason()).isEqualTo("Khoản này đã hoàn cho Business");
+        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+                .isInstanceOf(InvalidPaymentStateException.class).hasMessage("Khoản này đã hoàn cho Business");
+    }
+
+    @Test
+    void cancelledPartIsNotSubjectToUnclaimedExpiry() {
+        var inv = bigKoc();
+        service.payKoc(campaignId, inv.id(), business, TOKEN);
+        payouts.created.forEach(m -> m.forceStatus(PayoutStatus.SUCCEEDED));
+        payouts.created.get(2).forceStatus(PayoutStatus.CANCELLED, NOW.minus(Duration.ofDays(90)));
+        ended("COMPLETED", NOW.minus(Duration.ofDays(90)));
+        assertThat(line(inv.id()).released()).isFalse();
+        assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason()).contains("Còn 1 KOC");
+    }
+
+    @Test
+    void fundsTakenMidBatchStopsAndLeavesMissingPartsToPayLater() {
+        var inv = bigKoc();
+        var other = accepted(80_000_000, "DONE");
+        // Lệnh phần 1 vừa lưu thì lệnh khác chen vào lấy tiền → phần 2 không đủ → dừng, giữ phần 1
+        paymentRepo.onLock = () -> paymentRepo.onLock = () -> payouts.create(new CreatePayoutCommand(72_000_000,
+                "X", "970415", "0123456789", List.of(), CampaignSettlementUseCase.PAYOUT_SOURCE,
+                other.id().toString(), other.kocId(), 8_000_000), "test");
+        assertThat(service.payKoc(campaignId, inv.id(), business, TOKEN)).singleElement()
+                .satisfies(p -> assertThat(p.getSourceId()).isEqualTo(inv.id().toString()));
+        var l = line(inv.id());
+        assertThat(l.dueAmount()).isEqualTo(88_888_889);
+        assertThat(l.payouts()).hasSize(1);
+        assertThat(l.blockReason()).contains("không đủ");
+    }
+
+    @Test
+    void splitPayoutSharesFeeAndKeepsTotals() {
+        assertThat(CampaignSettlementService.splitPayout(120_000_000, 13_333_334, 50_000_000))
+                .extracting(CampaignSettlementService.Part::net).containsExactly(40_000_000L, 40_000_000L,
+                        40_000_000L);
+        assertThat(CampaignSettlementService.splitPayout(50_000_000, 5_555_556, 50_000_000)).singleElement()
+                .satisfies(pt -> {
+                    assertThat(pt.slot()).isEqualTo(1);
+                    assertThat(pt.budget()).isEqualTo(55_555_556);
+                });
+        // 50.000.001 → 2 phần 25.000.001 / 25.000.000; phí 1 → phần đầu
+        assertThat(CampaignSettlementService.splitPayout(50_000_001, 1, 50_000_000))
+                .extracting(CampaignSettlementService.Part::budget).containsExactly(25_000_002L, 25_000_000L);
+        assertThat(CampaignSettlementService.splitPayout(0, 0, 50_000_000)).isEmpty();
     }
 
     @Test
@@ -976,7 +1124,7 @@ class CampaignSettlementServiceTest {
         assertThat(summary.refundBlockReason()).isEqualTo("Còn 1 KOC đủ điều kiện nhận thù lao chưa được thanh toán");
         assertThatThrownBy(() -> service.refund(campaignId, business, TOKEN)).hasMessageContaining("Còn 1 KOC");
 
-        assertThat(service.payKoc(campaignId, inv.id(), business, TOKEN).getAmount()).isEqualTo(27_000);
+        assertThat(payOne(inv.id()).getAmount()).isEqualTo(27_000);
         assertThat(campaigns.finalized).containsExactly(inv.workspaceId());
         payouts.created.get(0).forceStatus(PayoutStatus.SUCCEEDED);
         // Hoàn phần dư đã trừ phần của KOC
@@ -994,9 +1142,9 @@ class CampaignSettlementServiceTest {
                 10_000, UUID.randomUUID());
         campaigns.invitations.add(declined);
         assertThat(service.summary(campaignId, business, TOKEN).kocs()).isEmpty();
-        assertThatThrownBy(() -> service.payKoc(campaignId, noWorkspace.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(noWorkspace.id()))
                 .hasMessageContaining("chưa nhận lời mời");
-        assertThatThrownBy(() -> service.payKoc(campaignId, declined.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(declined.id()))
                 .hasMessageContaining("chưa nhận lời mời");
 
         // Campaign chưa huỷ (vd. COMPLETED / ACTIVE): lời mời CANCELLED (KOC / Business huỷ riêng) không được chi
@@ -1005,7 +1153,7 @@ class CampaignSettlementServiceTest {
             campaigns.invitations.clear();
             var cancelled = cancelledWithWorkspace(10_000, task("100", 10));
             assertThat(service.summary(campaignId, business, TOKEN).kocs()).isEmpty();
-            assertThatThrownBy(() -> service.payKoc(campaignId, cancelled.id(), business, TOKEN))
+            assertThatThrownBy(() -> payOne(cancelled.id()))
                     .hasMessageContaining("chưa nhận lời mời");
         }
         assertThat(campaigns.finalized).isEmpty();
@@ -1037,7 +1185,7 @@ class CampaignSettlementServiceTest {
         });
         // campaign-service gán 0% lúc chốt
         campaigns.afterFinalize.put(inv.workspaceId(), List.of(kpiTask("50", "80"), kpiTask("50", "0")));
-        assertThat(service.payKoc(campaignId, inv.id(), business, TOKEN).getAmount()).isEqualTo(18_000);
+        assertThat(payOne(inv.id()).getAmount()).isEqualTo(18_000);
         assertThat(campaigns.finalized).containsExactly(inv.workspaceId());
     }
 
@@ -1049,7 +1197,7 @@ class CampaignSettlementServiceTest {
         // Đã kết thúc, chưa có số đo: chốt sẽ gán 0% → 0đ → biết chắc không có khoản chi, không chốt
         assertThat(service.summary(campaignId, business, TOKEN).kocs()).singleElement()
                 .satisfies(l -> assertThat(l.noPayout()).isTrue());
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .hasMessageContaining("không có khoản chi");
         assertThat(campaigns.finalized).isEmpty();
     }
@@ -1059,7 +1207,7 @@ class CampaignSettlementServiceTest {
         paid(100_000);
         var inv = weighted(50_000, kpiTask("50", "80"), kpiTask("50", null));
         assertThat(reasons().get(inv.id())).contains("chưa có % KPI");
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .hasMessageContaining("chưa có % KPI");
         assertThat(campaigns.finalized).isEmpty();
     }
@@ -1070,7 +1218,7 @@ class CampaignSettlementServiceTest {
         campaigns.status = "COMPLETED";
         var inv = weighted(50_000, kpiTask("100", "80"));
         campaigns.afterFinalize.put(inv.workspaceId(), List.of(task("100", null))); // bản chốt: task chấm tay chưa điểm
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .hasMessageContaining("chưa chấm điểm");
         assertThat(payouts.created).isEmpty();
     }
@@ -1092,7 +1240,7 @@ class CampaignSettlementServiceTest {
         });
         assertThat(summary.refundBlockReason()).contains("Còn 1 KOC chưa chốt được thù lao");
         assertThatThrownBy(() -> service.refund(campaignId, business, TOKEN)).hasMessageContaining("chưa chốt");
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .isInstanceOf(InvalidPaymentStateException.class)
                 .hasMessageContaining("chờ số đo KPI tới 17:00 30/11/2026");
         assertThat(campaigns.finalized).isEmpty();
@@ -1119,7 +1267,7 @@ class CampaignSettlementServiceTest {
                     .isEqualTo("Còn 1 KOC đủ điều kiện nhận thù lao chưa được thanh toán");
         }
         campaigns.afterFinalize.put(inv.workspaceId(), List.of(kpiTask("50", "80"), kpiTask("50", "0")));
-        assertThat(service.payKoc(campaignId, inv.id(), business, TOKEN).getAmount()).isEqualTo(18_000);
+        assertThat(payOne(inv.id()).getAmount()).isEqualTo(18_000);
     }
 
     @Test
@@ -1135,7 +1283,7 @@ class CampaignSettlementServiceTest {
         assertThat(service.summary(campaignId, business, TOKEN).kocs()).singleElement()
                 .satisfies(l -> assertThat(l.noPayout()).isTrue());
         assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason()).isNull();
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .hasMessageContaining("không có khoản chi");
         assertThat(campaigns.finalized).isEmpty();
     }
@@ -1147,7 +1295,7 @@ class CampaignSettlementServiceTest {
         var inv = weighted(50_000, kpiTask("50", "80"), kpiTask("50", null));
         assertThat(reasons().get(inv.id())).contains("chưa rõ lúc chiến dịch kết thúc");
         assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason()).contains("chưa chốt được");
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .hasMessageContaining("chờ số đo KPI");
         assertThat(campaigns.finalized).isEmpty();
     }
@@ -1192,7 +1340,7 @@ class CampaignSettlementServiceTest {
         businessAccounts.put(businessId, BusinessPayoutAccount.create(businessId, "970415", "0123456789",
                 "Công ty ABC", NOW));
         var inv = accepted(30_000, "DONE");
-        service.payKoc(campaignId, inv.id(), business, TOKEN);
+        payOne(inv.id());
         payouts.created.get(0).forceStatus(PayoutStatus.SUCCEEDED);
         assertThat(reasons().get(inv.id())).isEqualTo("Đã thanh toán");
 
@@ -1208,7 +1356,7 @@ class CampaignSettlementServiceTest {
         // Còn nợ KOC → chưa hoàn tiền được
         assertThat(summary.refundBlockReason()).isEqualTo("Còn 1 KOC đủ điều kiện nhận thù lao chưa được thanh toán");
 
-        Payout again = service.payKoc(campaignId, inv.id(), business, TOKEN);
+        Payout again = payOne(inv.id());
         assertThat(again.getAmount()).isEqualTo(27_000);
         assertThat(payouts.created).hasSize(2);
         summary = service.summary(campaignId, business, TOKEN);
@@ -1272,11 +1420,16 @@ class CampaignSettlementServiceTest {
         assertThat(reasons().get(inv.id())).contains("chưa khai báo tài khoản").contains("30 ngày");
         assertThat(service.refund(campaignId, business, TOKEN).get(0).getAmount()).isEqualTo(100_000);
 
+        assertThat(reasons().get(inv.id())).startsWith("Khoản này đã hoàn cho Business — KOC chưa khai báo tài khoản");
         // KOC khai tài khoản sau khi Business đã hoàn → thiếu kinh phí, không chốt điểm, không tạo lệnh chi
         accounts.put(inv.kocId(), new KocPayoutAccountPort.PayoutAccount("970415", "0123456789", "TRAN HA LINH"));
-        assertThat(reasons().get(inv.id())).isEqualTo("Số tiền đã thanh toán cho chiến dịch không đủ");
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
-                .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("không đủ");
+        assertThat(reasons().get(inv.id())).isEqualTo("Khoản này đã hoàn cho Business");
+        assertThat(line(inv.id()).released()).isTrue();
+        assertThatThrownBy(() -> payOne(inv.id()))
+                .isInstanceOf(InvalidPaymentStateException.class).hasMessage("Khoản này đã hoàn cho Business");
+        // Đã hoàn: không còn là nợ KOC → không đòi nạp thêm
+        assertThat(service.summary(campaignId, business, TOKEN).topUpAmount()).isZero();
+        assertThat(service.summary(campaignId, business, TOKEN).kocDueAmount()).isZero();
         assertThat(payouts.created).hasSize(1);
         assertThat(campaigns.finalized).isEmpty();
     }
@@ -1289,7 +1442,7 @@ class CampaignSettlementServiceTest {
         assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason()).isNull();
         accounts.put(inv.kocId(), new KocPayoutAccountPort.PayoutAccount("970415", "0123456789", "TRAN HA LINH"));
         assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason()).contains("Còn 1 KOC");
-        assertThat(service.payKoc(campaignId, inv.id(), business, TOKEN).getAmount()).isEqualTo(27_000);
+        assertThat(payOne(inv.id()).getAmount()).isEqualTo(27_000);
     }
 
     @Test
@@ -1431,7 +1584,7 @@ class CampaignSettlementServiceTest {
             assertThat(l.payable()).isTrue();
             assertThat(l.blockReason()).isNull();
         });
-        Payout p = service.payKoc(campaignId, inv.id(), business, TOKEN);
+        Payout p = payOne(inv.id());
         assertThat(p.getAmount()).isEqualTo(34_290); // 38.100 − phí 10%
         assertThat(p.getPlatformFee()).isEqualTo(3_810);
         assertThat(campaigns.finalized).containsExactly(inv.workspaceId());
@@ -1447,7 +1600,7 @@ class CampaignSettlementServiceTest {
         assertThat(reasons.get(both.id())).contains("1 nhiệm vụ chưa chấm điểm").contains("1 nhiệm vụ chưa có % KPI");
         assertThat(service.summary(campaignId, business, TOKEN).kocs())
                 .allSatisfy(l -> assertThat(l.payable()).isFalse());
-        assertThatThrownBy(() -> service.payKoc(campaignId, waiting.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(waiting.id()))
                 .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("chưa có % KPI");
         assertThat(campaigns.finalized).isEmpty();
         assertThat(payouts.created).isEmpty();
@@ -1459,7 +1612,7 @@ class CampaignSettlementServiceTest {
         paid(100_000);
         var inv = weighted(10_000, kpiTask("DONE", "100", null, 10));
         assertThat(reasons().get(inv.id())).contains("chưa có % KPI");
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .hasMessageContaining("chưa có % KPI");
         assertThat(payouts.created).isEmpty();
     }
@@ -1469,7 +1622,7 @@ class CampaignSettlementServiceTest {
         paid(100_000);
         var inv = weighted(50_000, kpiTask("50", "0"), task("50", 0));
         assertThat(reasons().get(inv.id())).contains("bằng 0").contains("KPI");
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("bằng 0");
         assertThat(campaigns.finalized).isEmpty();
         assertThat(payouts.created).isEmpty();
@@ -1481,7 +1634,7 @@ class CampaignSettlementServiceTest {
         // Đọc lần đầu đạt 100%; Business chỉnh tay còn 40% ngay trước khi chốt → chi theo bản đã chốt.
         var inv = weighted(50_000, kpiTask("100", "100"));
         campaigns.afterFinalize.put(inv.workspaceId(), List.of(kpiTask("100", "40")));
-        Payout p = service.payKoc(campaignId, inv.id(), business, TOKEN);
+        Payout p = payOne(inv.id());
         assertThat(p.getAmount()).isEqualTo(18_000); // 20.000 − phí 10%
         assertThat(p.getPlatformFee()).isEqualTo(2_000);
     }
@@ -1491,7 +1644,7 @@ class CampaignSettlementServiceTest {
         paid(100_000);
         var inv = weighted(50_000, kpiTask("100", "100"));
         campaigns.afterFinalize.put(inv.workspaceId(), List.of(kpiTask("100", null)));
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .hasMessageContaining("chưa có % KPI");
         assertThat(payouts.created).isEmpty();
     }
@@ -1507,7 +1660,7 @@ class CampaignSettlementServiceTest {
             assertThat(l.amount()).isEqualTo(17_500); // 70% × 50% của 50.000
             assertThat(l.payable()).isTrue();
         });
-        assertThat(service.payKoc(campaignId, inv.id(), business, TOKEN).getAmount()).isEqualTo(15_750);
+        assertThat(payOne(inv.id()).getAmount()).isEqualTo(15_750);
     }
 
     // ------------------------------------------------------------------ dừng / huỷ giữa chừng: trả theo phần DONE
@@ -1527,7 +1680,7 @@ class CampaignSettlementServiceTest {
             assertThat(l.payable()).isTrue();
         });
         assertThat(summary.topUpAmount()).isZero();
-        assertThat(service.payKoc(campaignId, inv.id(), business, TOKEN).getAmount()).isEqualTo(27_000);
+        assertThat(payOne(inv.id()).getAmount()).isEqualTo(27_000);
         assertThat(campaigns.finalized).containsExactly(inv.workspaceId());
     }
 
@@ -1539,7 +1692,7 @@ class CampaignSettlementServiceTest {
         var inv = cancelledWithWorkspace(100_000, task("30", 5));
         assertThat(service.summary(campaignId, business, TOKEN).kocs()).singleElement()
                 .satisfies(l -> assertThat(l.amount()).isEqualTo(15_000));
-        assertThat(service.payKoc(campaignId, inv.id(), business, TOKEN).getAmount()).isEqualTo(13_500);
+        assertThat(payOne(inv.id()).getAmount()).isEqualTo(13_500);
     }
 
     @Test
@@ -1548,7 +1701,7 @@ class CampaignSettlementServiceTest {
         ended("COMPLETED", NOW);
         var inv = weighted(50_000, task("60", 10));
         assertThat(reasons().get(inv.id())).contains("đúng 100%");
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN)).hasMessageContaining("100%");
+        assertThatThrownBy(() -> payOne(inv.id())).hasMessageContaining("100%");
     }
 
     @Test
@@ -1560,14 +1713,14 @@ class CampaignSettlementServiceTest {
         var summary = service.summary(campaignId, business, TOKEN);
         assertThat(summary.refundBlockReason()).contains("Còn 1 KOC chưa chốt được thù lao");
         assertThatThrownBy(() -> service.refund(campaignId, business, TOKEN)).hasMessageContaining("chưa chốt");
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+        assertThatThrownBy(() -> payOne(inv.id()))
                 .hasMessageContaining("chưa chấm điểm");
         // Business chấm 7 → 60% × 0,7 × 50.000 = 21.000
         campaigns.tasks.put(inv.workspaceId(), List.of(task("60", 7),
                 new CampaignGatewayPort.TaskInfo("IN_PROGRESS", new java.math.BigDecimal("40"), null, null, false)));
         assertThat(service.summary(campaignId, business, TOKEN).kocs()).singleElement()
                 .satisfies(l -> assertThat(l.amount()).isEqualTo(21_000));
-        assertThat(service.payKoc(campaignId, inv.id(), business, TOKEN).getAmount()).isEqualTo(18_900);
+        assertThat(payOne(inv.id()).getAmount()).isEqualTo(18_900);
     }
 
     @Test
@@ -1605,7 +1758,7 @@ class CampaignSettlementServiceTest {
                 .isInstanceOf(InvalidPaymentStateException.class).hasMessageContaining("không cần nạp thêm");
 
         // Trả A → còn nợ B: vẫn không hoàn được; trả B → không còn dư
-        service.payKoc(campaignId, a.id(), business, TOKEN);
+        payOne(a.id());
         payouts.created.get(0).forceStatus(PayoutStatus.SUCCEEDED);
         assertThat(service.summary(campaignId, business, TOKEN).topUpAmount()).isZero();
         assertThatThrownBy(() -> service.refund(campaignId, business, TOKEN)).hasMessageContaining("Còn 1 KOC");
@@ -1617,7 +1770,7 @@ class CampaignSettlementServiceTest {
         ended("CANCELLED", NOW);
         var a = cancelledWithWorkspace(50_000, task("60", 10)); // 30.000
         cancelledWithWorkspace(50_000, task("40", 10)); // 20.000
-        service.payKoc(campaignId, a.id(), business, TOKEN); // giữ 30.000
+        payOne(a.id()); // giữ 30.000
         assertThat(service.summary(campaignId, business, TOKEN).topUpAmount()).isEqualTo(20_000);
         // A bị trả lại → lại nợ A: thiếu 50.000
         payouts.created.get(0).forceStatus(PayoutStatus.REVERSED);
@@ -1647,7 +1800,7 @@ class CampaignSettlementServiceTest {
         m.updatedAt = null;
         m.completedAt = NOW.minus(UNCLAIMED_AFTER);
         m.syncedUpdatedAt = NOW;
-        assertThat(reasons().get(inv.id())).isEqualTo(FAILED_EXPIRED);
+        assertThat(line(inv.id()).released()).isTrue();
     }
 
     @Test
@@ -1676,7 +1829,7 @@ class CampaignSettlementServiceTest {
         paid(100_000);
         ended("CANCELLED", NOW);
         var inv = cancelledWithWorkspace(50_000, task("60", 10));
-        service.payKoc(campaignId, inv.id(), business, TOKEN);
+        payOne(inv.id());
         payouts.created.get(0).forceStatus(PayoutStatus.SUCCEEDED);
         var summary = service.summary(campaignId, business, TOKEN);
         assertThat(summary.refundableAmount()).isEqualTo(70_000);
@@ -1820,7 +1973,7 @@ class CampaignSettlementServiceTest {
     private CampaignGatewayPort.InvitationInfo kocWithFailedPayout(PayoutStatus status, Instant at) {
         var inv = accepted(100_000, "DONE");
         campaigns.status = "ACTIVE";
-        service.payKoc(campaignId, inv.id(), business, TOKEN);
+        payOne(inv.id());
         payouts.created.get(payouts.created.size() - 1).forceStatus(status, at);
         return inv;
     }
@@ -1832,13 +1985,21 @@ class CampaignSettlementServiceTest {
         var inv = kocWithFailedPayout(status, NOW.minus(UNCLAIMED_AFTER)); // đúng mốc → hết giữ
         ended("COMPLETED", NOW.minus(Duration.ofDays(40)));
         var summary = service.summary(campaignId, business, TOKEN);
-        assertThat(reasons().get(inv.id())).isEqualTo(FAILED_EXPIRED);
+        // Đã nhả (không còn là nợ, hoàn được) nhưng Business chưa hoàn → tiền vẫn còn, vẫn chi lại được
+        assertThat(summary.kocs()).singleElement().satisfies(l -> {
+            assertThat(l.released()).isTrue();
+            assertThat(l.payable()).isTrue();
+            assertThat(l.blockReason()).isNull();
+        });
         assertThat(summary.refundBlockReason()).isNull();
         assertThat(service.refund(campaignId, business, TOKEN)).singleElement()
                 .satisfies(p -> assertThat(p.getAmount()).isEqualTo(200_000));
-        // KOC sửa tài khoản sau khi đã hoàn → chi bị chặn vì thiếu kinh phí
-        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
-                .hasMessageContaining("không đủ");
+        // Đã hoàn → chặn theo đơn, không chốt điểm, không tạo lệnh chi
+        int finalized = campaigns.finalized.size();
+        assertThat(reasons().get(inv.id())).isEqualTo("Khoản này đã hoàn cho Business");
+        assertThatThrownBy(() -> payOne(inv.id()))
+                .isInstanceOf(InvalidPaymentStateException.class).hasMessage("Khoản này đã hoàn cho Business");
+        assertThat(campaigns.finalized).hasSize(finalized);
     }
 
     @Test
@@ -1858,10 +2019,13 @@ class CampaignSettlementServiceTest {
         ended("COMPLETED", NOW.minus(UNCLAIMED_AFTER).plusSeconds(1)); // kết thúc sau lúc lỗi, chưa đủ 30 ngày
         assertThat(reasons().get(inv.id())).isNull();
         assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason()).contains("Còn 1 KOC");
+        assertThat(line(inv.id()).released()).isFalse();
         ended("COMPLETED", NOW.minus(UNCLAIMED_AFTER));
-        assertThat(reasons().get(inv.id())).isEqualTo(FAILED_EXPIRED);
+        assertThat(line(inv.id()).released()).isTrue();
+        assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason()).isNull();
         // Không biết lúc kết thúc → coi như chưa quá hạn
         ended("COMPLETED", null);
+        assertThat(line(inv.id()).released()).isFalse();
         assertThat(reasons().get(inv.id())).isNull();
     }
 
@@ -1870,7 +2034,7 @@ class CampaignSettlementServiceTest {
         paid(200_000);
         var inv = kocWithFailedPayout(PayoutStatus.FAILED, NOW.minus(Duration.ofDays(45)));
         // KOC sửa tài khoản, Business chi lại (trước hạn) → lệnh mới lại lỗi gần đây → vẫn nợ
-        service.payKoc(campaignId, inv.id(), business, TOKEN);
+        payOne(inv.id());
         payouts.created.get(1).forceStatus(PayoutStatus.FAILED, NOW.minus(Duration.ofDays(1)));
         ended("COMPLETED", NOW.minus(Duration.ofDays(50)));
         assertThat(reasons().get(inv.id())).isNull();
@@ -1895,6 +2059,164 @@ class CampaignSettlementServiceTest {
         paid(200_000);
         var inv = kocWithFailedPayout(PayoutStatus.FAILED, NOW.minus(Duration.ofDays(90)));
         assertThat(reasons().get(inv.id())).isNull();
+    }
+
+    @Test
+    void releasedFailedPayoutNeverEatsMoneyOwedToOtherKocs() {
+        paid(150_000);
+        var a = kocWithFailedPayout(PayoutStatus.FAILED, NOW.minus(UNCLAIMED_AFTER)); // 100.000, đã nhả
+        var b = accepted(60_000, "DONE"); // còn nợ
+        ended("COMPLETED", NOW.minus(Duration.ofDays(40)));
+        // 150.000 − nợ b 60.000 = 90.000 < 100.000 → a không chi được, chưa có hoàn tiền
+        assertThat(line(a.id()).payable()).isFalse();
+        assertThat(line(a.id()).blockReason()).isEqualTo(FAILED_EXPIRED);
+        int finalized = campaigns.finalized.size();
+        assertThatThrownBy(() -> payOne(a.id())).isInstanceOf(InvalidPaymentStateException.class)
+                .hasMessageContaining("đang giữ để trả các KOC khác");
+        assertThat(campaigns.finalized).hasSize(finalized);
+        assertThat(payouts.created).hasSize(1);
+        // b vẫn được trả; sau đó a cũng không đủ (90.000 còn lại)
+        assertThat(line(b.id()).payable()).isTrue();
+        assertThat(payOne(b.id()).getAmount()).isEqualTo(54_000);
+        assertThatThrownBy(() -> payOne(a.id())).hasMessageContaining("không đủ");
+    }
+
+    @Test
+    void releasedFailedPayoutPaysExactlyWhenLeftoverCoversIt() {
+        paid(160_000);
+        var a = kocWithFailedPayout(PayoutStatus.REVERSED, NOW.minus(UNCLAIMED_AFTER));
+        var b = accepted(60_000, "DONE");
+        ended("COMPLETED", NOW.minus(Duration.ofDays(40)));
+        // 160.000 − 60.000 = 100.000 = đúng khoản a
+        assertThat(line(a.id()).payable()).isTrue();
+        assertThat(payOne(a.id()).getAmount()).isEqualTo(90_000);
+        assertThat(payOne(b.id()).getAmount()).isEqualTo(54_000);
+    }
+
+    @Test
+    void lateAccountAfterRefundPaidOnlyWhileMoneyLeftInOrder() {
+        campaigns.budget = 200_000L;
+        paid(100_000);
+        ended("CANCELLED", NOW.minus(UNCLAIMED_AFTER));
+        var x = acceptedWithoutAccount(30_000);
+        var y = acceptedWithoutAccount(50_000);
+        assertThat(service.refund(campaignId, business, TOKEN).get(0).getAmount()).isEqualTo(100_000);
+        payouts.created.get(0).forceStatus(PayoutStatus.SUCCEEDED);
+        paid(60_000); // nạp thêm sau khi hoàn
+        accounts.put(x.kocId(), new KocPayoutAccountPort.PayoutAccount("970415", "0123456789", "A"));
+        accounts.put(y.kocId(), new KocPayoutAccountPort.PayoutAccount("970415", "0123456789", "B"));
+        var summary = service.summary(campaignId, business, TOKEN);
+        // x (30.000) còn tiền phủ → nợ như thường; y (50.000) không còn đủ → đã hoàn cho Business, không đòi nạp
+        assertThat(summary.kocs()).filteredOn(l -> l.invitationId().equals(x.id())).singleElement()
+                .satisfies(l -> {
+                    assertThat(l.payable()).isTrue();
+                    assertThat(l.released()).isFalse();
+                });
+        assertThat(summary.kocs()).filteredOn(l -> l.invitationId().equals(y.id())).singleElement()
+                .satisfies(l -> {
+                    assertThat(l.payable()).isFalse();
+                    assertThat(l.released()).isTrue();
+                    assertThat(l.blockReason()).isEqualTo("Khoản này đã hoàn cho Business");
+                });
+        assertThat(summary.refundBlockReason()).isEqualTo("Còn 1 KOC đủ điều kiện nhận thù lao chưa được thanh toán");
+        assertThat(summary.topUpAmount()).isZero();
+        assertThat(summary.kocDueAmount()).isEqualTo(30_000);
+        assertThatThrownBy(() -> payOne(y.id())).hasMessage("Khoản này đã hoàn cho Business");
+        assertThat(payOne(x.id()).getAmount()).isEqualTo(27_000);
+        assertThat(service.summary(campaignId, business, TOKEN).refundableAmount()).isEqualTo(30_000);
+    }
+
+    @Test
+    void lateAccountWithoutAnyRefundIsOwedAsBefore() {
+        paid(100_000);
+        ended("COMPLETED", NOW.minus(Duration.ofDays(60)));
+        var inv = accepted(30_000, "DONE"); // có tài khoản, Business chưa trả sau 60 ngày
+        assertThat(line(inv.id()).released()).isFalse();
+        assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason()).contains("Còn 1 KOC");
+        assertThat(payOne(inv.id()).getAmount()).isEqualTo(27_000);
+    }
+
+    @Test
+    void releasedPayoutWaitsWhileAnotherKocAwaitsWeights() {
+        paid(200_000);
+        var a = kocWithFailedPayout(PayoutStatus.FAILED, NOW.minus(UNCLAIMED_AFTER)); // 100.000, đã nhả
+        var b = accepted(50_000);
+        campaigns.tasks.put(b.workspaceId(), List.of(
+                new CampaignGatewayPort.TaskInfo("DONE", new java.math.BigDecimal("50"), null, null, false),
+                new CampaignGatewayPort.TaskInfo("DONE", new java.math.BigDecimal("40"), null, null, false)));
+        ended("COMPLETED", NOW.minus(Duration.ofDays(40)));
+        // b chờ chỉnh tỷ lệ (chưa biết số tiền) → a chưa được dùng tiền
+        assertThat(line(a.id()).blockReason()).isEqualTo(CampaignSettlementService.HELD_FOR_PENDING);
+        assertThat(service.summary(campaignId, business, TOKEN).refundBlockReason()).contains("tổng tỷ lệ");
+        int finalized = campaigns.finalized.size();
+        assertThatThrownBy(() -> payOne(a.id())).hasMessage(CampaignSettlementService.HELD_FOR_PENDING);
+        assertThat(campaigns.finalized).hasSize(finalized);
+        // b chốt 100% → a chi được (200.000 − 50.000 ≥ 100.000)
+        campaigns.tasks.put(b.workspaceId(), List.of(
+                new CampaignGatewayPort.TaskInfo("DONE", new java.math.BigDecimal("60"), null, null, false),
+                new CampaignGatewayPort.TaskInfo("DONE", new java.math.BigDecimal("40"), null, null, false)));
+        assertThat(line(a.id()).payable()).isTrue();
+        assertThat(payOne(a.id()).getAmount()).isEqualTo(90_000);
+    }
+
+    @Test
+    void concurrentRequestCreatingSamePartIsRejectedAfterLock() {
+        paid(100_000);
+        var inv = accepted(30_000, "DONE");
+        // Request song song lưu lệnh cho đúng phần này ngay trước khi request này lấy khoá
+        paymentRepo.onLock = () -> payouts.create(new CreatePayoutCommand(27_000, "X", "970415", "0123456789",
+                List.of(), CampaignSettlementUseCase.PAYOUT_SOURCE, inv.id().toString(), inv.kocId(), 3_000), "other");
+        assertThatThrownBy(() -> payOne(inv.id())).isInstanceOf(InvalidPaymentStateException.class)
+                .hasMessageContaining("Đã có lệnh chi cho phần này");
+        assertThat(payouts.created).hasSize(1);
+        assertThat(service.summary(campaignId, business, TOKEN).reservedAmount()).isEqualTo(30_000);
+    }
+
+    @Test
+    void heldPartNotMatchingCurrentSplitIsNeverTopUpped() {
+        var inv = bigKoc();
+        // Dữ liệu lệch: phần 1 đã chi 50.000.000 (không khớp kế hoạch 3 × 40.000.000)
+        payouts.create(new CreatePayoutCommand(50_000_000, "X", "970415", "0123456789", List.of(),
+                CampaignSettlementUseCase.PAYOUT_SOURCE, inv.id().toString(), inv.kocId(), 0), "old");
+        assertThatThrownBy(() -> service.payKoc(campaignId, inv.id(), business, TOKEN))
+                .hasMessageContaining("đã đổi so với các phần đã chi");
+        assertThat(payouts.created).hasSize(1);
+    }
+
+    // ------------------------------------------------------------------ tổng phải trả KOC (chiến dịch đã dừng)
+
+    @Test
+    void kocDueAmountIsPaidPlusInFlightPlusOwedWithoutRefunds() {
+        paid(100_000);
+        var a = accepted(30_000, "DONE");
+        var b = accepted(20_000, "DONE");
+        var c = accepted(10_000, "DONE");
+        payOne(a.id());
+        payouts.created.get(0).forceStatus(PayoutStatus.SUCCEEDED);
+        payOne(b.id()); // đang chuyển
+        ended("CANCELLED", NOW);
+        var summary = service.summary(campaignId, business, TOKEN);
+        assertThat(summary.kocDueAmount()).isEqualTo(60_000);
+        assertThat(summary.budget()).isEqualTo(100_000);
+        // lệnh chi lỗi không tính; lệnh hoàn tiền không tính
+        payouts.created.get(1).forceStatus(PayoutStatus.FAILED, NOW);
+        assertThat(service.summary(campaignId, business, TOKEN).kocDueAmount()).isEqualTo(60_000); // b lại là nợ
+        payOne(b.id());
+        payouts.created.get(2).forceStatus(PayoutStatus.SUCCEEDED);
+        payOne(c.id());
+        payouts.created.get(3).forceStatus(PayoutStatus.SUCCEEDED);
+        service.refund(campaignId, business, TOKEN);
+        summary = service.summary(campaignId, business, TOKEN);
+        assertThat(summary.refundingAmount()).isEqualTo(40_000);
+        assertThat(summary.kocDueAmount()).isEqualTo(60_000);
+    }
+
+    @Test
+    void kocDueAmountZeroWhenNothingOwed() {
+        paid(100_000);
+        ended("CANCELLED", NOW);
+        accepted(30_000, "SUBMITTED"); // không task DONE → không có khoản chi
+        assertThat(service.summary(campaignId, business, TOKEN).kocDueAmount()).isZero();
     }
 
     // ------------------------------------------------------------------ fakes
@@ -2049,7 +2371,9 @@ class CampaignSettlementServiceTest {
             List<Payout> out = new ArrayList<>();
             for (int i = created.size() - 1; i >= 0; i--) {
                 MutablePayout m = created.get(i);
-                if (sourceType.equals(m.payout.getSourceType()) && sourceIds.contains(m.payout.getSourceId())) {
+                String sid = m.payout.getSourceId();
+                String base = sid != null && sid.contains(":") ? sid.substring(0, sid.indexOf(':')) : sid;
+                if (sourceType.equals(m.payout.getSourceType()) && (sourceIds.contains(sid) || sourceIds.contains(base))) {
                     out.add(m.view());
                 }
             }

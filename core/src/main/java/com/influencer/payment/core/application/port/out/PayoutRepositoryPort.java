@@ -26,10 +26,13 @@ public interface PayoutRepositoryPort {
     /** Mới nhất trước; {@code status} null = tất cả. */
     List<Payout> findRecent(PayoutStatus status, int limit);
 
-    /** Thống kê (analytics): lệnh chi theo nguồn, chỉ trạng thái {@code status}. */
+    /**
+     * Thống kê (analytics): lệnh chi theo nguồn, chỉ trạng thái {@code status}. Gồm cả các phần của lệnh chia nhiều
+     * phần (sourceId = {@code id + ":" + n}).
+     */
     List<Payout> findBySource(String sourceType, java.util.Collection<String> sourceIds, PayoutStatus status);
 
-    /** Mọi lệnh chi theo nguồn, mọi trạng thái, mới nhất trước. */
+    /** Mọi lệnh chi theo nguồn (gồm các phần {@code id + ":" + n}), mọi trạng thái, mới nhất trước. */
     List<Payout> findAllBySource(String sourceType, java.util.Collection<String> sourceIds);
 
     /** Mọi lệnh chi có sourceId = {@code baseId} hoặc bắt đầu bằng {@code baseId + ":"}, mọi trạng thái, mới nhất trước. */

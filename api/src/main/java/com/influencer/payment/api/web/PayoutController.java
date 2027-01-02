@@ -4,6 +4,7 @@ import com.influencer.payment.api.web.dto.CreatePayoutRequest;
 import com.influencer.payment.api.web.dto.PayoutEventResponse;
 import com.influencer.payment.api.web.dto.PayoutResponse;
 import com.influencer.payment.core.application.port.in.PayoutUseCase;
+import com.influencer.payment.core.domain.exception.InvalidPaymentStateException;
 import com.influencer.payment.core.domain.model.PayoutStatus;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -62,6 +63,15 @@ public class PayoutController {
     @GetMapping("/{id}/events")
     public List<PayoutEventResponse> events(@PathVariable UUID id) {
         return useCase.events(id).stream().map(PayoutEventResponse::of).toList();
+    }
+
+    /**
+     * Không huỷ tay lệnh chi: lệnh đã gửi payOS thì payOS vẫn chuyển, huỷ phía mình chỉ làm lệch sổ; lệnh chưa gửi
+     * được thì job đối soát tự gửi lại / tự đánh dấu FAILED. Luôn 409.
+     */
+    @PostMapping("/{id}/cancel")
+    public PayoutResponse cancel(@PathVariable("id") UUID ignored) {
+        throw new InvalidPaymentStateException("Lệnh đã gửi payOS, không huỷ được");
     }
 
     @PostMapping("/{id}/sync")

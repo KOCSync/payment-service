@@ -33,7 +33,12 @@ public interface CampaignSettlementUseCase {
      */
     Payment createInvoice(UUID campaignId, Actor actor, String bearerToken);
 
-    Payout payKoc(UUID campaignId, UUID invitationId, Actor actor, String bearerToken);
+    /**
+     * Chi cho KOC phần còn phải chi. KOC thực nhận vượt {@code PAYOUT_MAX_AMOUNT} → chia {@code ceil(net / max)} lệnh
+     * đều nhau (như hoàn tiền); phần nào thất bại / bị trả lại thì lần sau chỉ chi lại đúng phần đó. Trả về các lệnh
+     * vừa tạo.
+     */
+    List<Payout> payKoc(UUID campaignId, UUID invitationId, Actor actor, String bearerToken);
 
     /**
      * Chiến dịch đã kết thúc / huỷ: chuyển phần tiền đã nạp còn dư (sau mọi khoản chi KOC, tính cả phí) về tài khoản
@@ -57,19 +62,22 @@ public interface CampaignSettlementUseCase {
      * @param refundingAmount   tổng đang hoàn (PENDING / PROCESSING)
      * @param topUpAmount       chiến dịch huỷ mà số đã nạp thiếu để trả KOC phần nhiệm vụ đã hoàn thành: số Business
      *                          phải nạp thêm (0 khi đủ)
+     * @param kocDueAmount      tổng phải trả KOC (trừ vào kinh phí, gồm phí): lệnh chi KOC đã chi + đang chi + phần còn
+     *                          nợ KOC đủ điều kiện — mẫu số "đã thanh toán" khi chiến dịch đã dừng / huỷ
      */
     @SuppressWarnings("java:S107")
     record Summary(UUID campaignId, Long budget, long paidAmount, long reservedAmount, long paidOutAmount,
                    long platformFeeAmount, int platformFeePercent, Payment openInvoice, List<KocLine> kocs,
                    Payout refund, long refundableAmount, boolean hasRefundAccount, String refundBlockReason,
-                   List<Payout> refunds, long refundedAmount, long refundingAmount, long topUpAmount) {
+                   List<Payout> refunds, long refundedAmount, long refundingAmount, long topUpAmount,
+                   long kocDueAmount) {
 
         public Summary(UUID campaignId, Long budget, long paidAmount, long reservedAmount, long paidOutAmount,
                        long platformFeeAmount, int platformFeePercent, Payment openInvoice, List<KocLine> kocs,
                        Payout refund, long refundableAmount, boolean hasRefundAccount, String refundBlockReason) {
             this(campaignId, budget, paidAmount, reservedAmount, paidOutAmount, platformFeeAmount, platformFeePercent,
                     openInvoice, kocs, refund, refundableAmount, hasRefundAccount, refundBlockReason,
-                    refund == null ? List.of() : List.of(refund), 0, 0, 0);
+                    refund == null ? List.of() : List.of(refund), 0, 0, 0, 0);
         }
     }
 
@@ -81,10 +89,26 @@ public interface CampaignSettlementUseCase {
      * @param payout      lệnh chi gần nhất của lời mời (null nếu chưa có)
      * @param noPayout    nhiệm vụ đã chốt xong nhưng KOC thực nhận bằng 0 / dưới mức chi tối thiểu → không có khoản
      *                    chi (khác "chưa chi được"); không tính là còn nợ KOC
+     * @param payouts     lệnh chi gần nhất của từng phần (net KOC vượt {@code PAYOUT_MAX_AMOUNT} → chia nhiều phần đều
+     *                    nhau, sourceId = invitationId, invitationId:2, ...), theo thứ tự phần
+     * @param dueAmount   phần còn phải chi (trừ vào kinh phí, gồm phí): cả khoản khi chưa chi, hoặc đúng các phần
+     *                    thất bại / bị trả lại / chưa tạo; 0 khi mọi phần đã chi hoặc đang chuyển
+     * @param released    đã quá hạn giữ tiền cho KOC (chưa khai tài khoản / chi bị trả lại quá {@code unclaimedAfter},
+     *                    hoặc khai tài khoản muộn sau khi Business đã hoàn): không còn tính là nợ KOC. Vẫn
+     *                    {@code payable} khi Business chưa hoàn phần này (không lấn sang phần nợ KOC khác); hết tiền
+     *                    thì {@code blockReason} nói rõ
      */
     record KocLine(UUID invitationId, UUID kocId, long offeredFee, long amount, long platformFee, long netAmount,
                    int taskTotal, int taskDone, boolean hasPayoutAccount, Payout payout, boolean payable,
-                   String blockReason, boolean noPayout) {
+                   String blockReason, boolean noPayout, List<Payout> payouts, long dueAmount, boolean released) {
+
+        public KocLine(UUID invitationId, UUID kocId, long offeredFee, long amount, long platformFee, long netAmount,
+                       int taskTotal, int taskDone, boolean hasPayoutAccount, Payout payout, boolean payable,
+                       String blockReason, boolean noPayout) {
+            this(invitationId, kocId, offeredFee, amount, platformFee, netAmount, taskTotal, taskDone,
+                    hasPayoutAccount, payout, payable, blockReason, noPayout, payout == null ? List.of() : List.of(payout),
+                    payout == null ? amount : 0, false);
+        }
 
         public KocLine(UUID invitationId, UUID kocId, long offeredFee, long amount, long platformFee, long netAmount,
                        int taskTotal, int taskDone, boolean hasPayoutAccount, Payout payout, boolean payable,
